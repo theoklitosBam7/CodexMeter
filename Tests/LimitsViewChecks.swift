@@ -203,7 +203,16 @@ struct LimitsViewChecks {
             "rateLimits": ["planType": "plus"],
             "rateLimitResetCredits": ["availableCount": 3, "credits": NSNull()]
         ]])
-        let controller = LimitsViewController(state: state)
+        var confirmReset = false
+        var confirmations = 0
+        let controller = LimitsViewController(state: state) { alert in
+            confirmations += 1
+            precondition(alert.messageText == "Use one banked reset?")
+            precondition(alert.informativeText.contains("This spends one banked reset"))
+            precondition(alert.buttons[0].keyEquivalent.isEmpty && alert.window.defaultButtonCell == nil)
+            precondition(alert.buttons[1].keyEquivalent == "\u{1B}")
+            return confirmReset ? .alertFirstButtonReturn : .alertSecondButtonReturn
+        }
         precondition(labelTexts(controller.view).contains("3 available"))
         precondition(!visibleDescendants(controller.view).contains { ($0 as? NSButton)?.title == "Review Resets…" })
 
@@ -239,8 +248,18 @@ struct LimitsViewChecks {
         precondition(table.numberOfRows == 3)
         print("PASS: automatic refresh recovers reset expirations and picker rows")
 
-        precondition(state.useReset(creditID: "sample-1"))
-        precondition(!state.useReset(creditID: "sample-1"))
+        let use = visibleDescendants(controller.view).compactMap { $0 as? NSButton }
+            .first { $0.title == "Use Reset…" }!
+        table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        precondition(use.isEnabled)
+        use.performClick(nil)
+        precondition(confirmations == 1 && !state.isLoading && state.resetFeedback == nil)
+
+        confirmReset = true
+        use.performClick(nil)
+        precondition(confirmations == 2 && state.isSubmittingReset && !use.isEnabled)
+        use.performClick(nil)
+        precondition(confirmations == 2)
         let resetDeadline = Date().addingTimeInterval(5)
         while state.isLoading && Date() < resetDeadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
@@ -249,6 +268,7 @@ struct LimitsViewChecks {
         precondition(state.resetFeedback == .applied)
         precondition(!state.canUseReset(creditID: "sample-1"))
         precondition(labelTexts(controller.view).contains("Reset applied."))
+        print("PASS: cancellation sends no reset and confirmation starts one reset")
         print("PASS: reset feedback survives the follow-up refresh")
     }
 

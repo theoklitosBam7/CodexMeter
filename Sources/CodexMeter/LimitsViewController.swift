@@ -17,6 +17,7 @@ final class LimitsViewController: NSViewController, NSTableViewDataSource, NSTab
     private static let width: CGFloat = 392
     private static let inset: CGFloat = 18
     private let state: AppState
+    private let runResetAlert: (NSAlert) -> NSApplication.ModalResponse
     private let header = NSStackView()
     private let summary = NSStackView()
     private let summaryScroll = NSScrollView()
@@ -67,8 +68,9 @@ final class LimitsViewController: NSViewController, NSTableViewDataSource, NSTab
     var onRequestSettings: (() -> Void)?
     var onPreferredPanelSizeChanged: ((NSSize) -> Void)?
 
-    init(state: AppState) {
+    init(state: AppState, runResetAlert: @escaping (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }) {
         self.state = state
+        self.runResetAlert = runResetAlert
         super.init(nibName: nil, bundle: nil)
         state.onChange = { [weak self] in
             guard let self else { return }
@@ -522,7 +524,7 @@ final class LimitsViewController: NSViewController, NSTableViewDataSource, NSTab
         confirm.keyEquivalent = ""
         cancel.keyEquivalent = "\u{1B}"
         alert.window.defaultButtonCell = nil
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard runResetAlert(alert) == .alertFirstButtonReturn else { return }
         guard selectedCreditID == id, state.snapshot?.accountID == accountID, state.useReset(creditID: id) else {
             postSelectionNotice("Check the selected reset and try again.")
             updateTimes()
