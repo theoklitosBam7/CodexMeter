@@ -1,9 +1,19 @@
 import Foundation
 
 enum CodexLocator {
+    static func validatedCustomPath(_ path: String) -> String? {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        var isDirectory: ObjCBool = false
+        guard expanded.hasPrefix("/"),
+              FileManager.default.fileExists(atPath: expanded, isDirectory: &isDirectory),
+              !isDirectory.boolValue, FileManager.default.isExecutableFile(atPath: expanded) else { return nil }
+        return expanded
+    }
+
     static func locate(customPath: String?) -> String? {
-        if let customPath, !customPath.isEmpty, FileManager.default.isExecutableFile(atPath: customPath) {
-            return customPath
+        if let customPath, let executable = validatedCustomPath(customPath) {
+            return executable
         }
 
         let home = FileManager.default.homeDirectoryForCurrentUser.path

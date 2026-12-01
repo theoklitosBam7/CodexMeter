@@ -4,7 +4,7 @@ private final class FlippedDocumentView: NSView {
     override var isFlipped: Bool { true }
 }
 
-private final class PanelSurface: NSView {
+final class WindowBackgroundView: NSView {
     override var isOpaque: Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -61,11 +61,10 @@ final class LimitsViewController: NSViewController, NSTableViewDataSource, NSTab
     private var updatingSelection = false
     private var selectionNotice: String?
     private var announcedFeedback: AppState.ResetFeedback?
-    private var intervalLabel: NSTextField?
     private(set) var isShowingResetPicker = false
 
     var onSnapshotChanged: ((UsageSnapshot?) -> Void)?
-    var onSettingsChanged: (() -> Void)?
+    var onRequestSettings: (() -> Void)?
     var onPreferredPanelSizeChanged: ((NSSize) -> Void)?
 
     init(state: AppState) {
@@ -83,7 +82,7 @@ final class LimitsViewController: NSViewController, NSTableViewDataSource, NSTab
     }
 
     override func loadView() {
-        let root = PanelSurface(frame: NSRect(x: 0, y: 0, width: Self.width, height: 330))
+        let root = WindowBackgroundView(frame: NSRect(x: 0, y: 0, width: Self.width, height: 330))
         configureHeader()
         configureSummary()
         configurePicker()
@@ -556,64 +555,8 @@ final class LimitsViewController: NSViewController, NSTableViewDataSource, NSTab
         state.refresh()
     }
 
-    @objc private func intervalChanged(_ sender: NSStepper) {
-        intervalLabel?.stringValue = "\(sender.integerValue) min"
-    }
-
     @objc private func settingsPressed() {
-        let alert = NSAlert()
-        alert.messageText = "Settings"
-        alert.informativeText = "Choose alert thresholds as percent used. Notifications require macOS permission."
-        alert.alertStyle = .informational
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
-        field.placeholderString = "Auto-detect Codex CLI path"
-        field.stringValue = state.codexPath
-        let fiveHour = NSPopUpButton()
-        let weekly = NSPopUpButton()
-        for popup in [fiveHour, weekly] {
-            popup.addItems(withTitles: ["Off", "80%", "90%", "95%"])
-        }
-        fiveHour.selectItem(withTitle: state.fiveHourAlert == 0 ? "Off" : "\(state.fiveHourAlert)%")
-        weekly.selectItem(withTitle: state.weeklyAlert == 0 ? "Off" : "\(state.weeklyAlert)%")
-        let menu = NSPopUpButton()
-        menu.addItems(withTitles: ["5-hour", "Weekly"])
-        menu.selectItem(withTitle: state.menuWindow)
-        let stepper = NSStepper()
-        stepper.minValue = 1
-        stepper.maxValue = 60
-        stepper.increment = 1
-        stepper.integerValue = state.refreshIntervalMinutes
-        stepper.target = self
-        stepper.action = #selector(intervalChanged(_:))
-        stepper.setAccessibilityLabel("Refresh interval in minutes")
-        let intervalValue = makeLabel("\(stepper.integerValue) min")
-        intervalLabel = intervalValue
-        let intervalRow = NSStackView(views: [intervalValue, stepper])
-        intervalRow.orientation = .horizontal
-        intervalRow.spacing = 8
-        let options = NSStackView(views: [
-            makeLabel("Codex CLI path"), field,
-            makeLabel("Refresh interval"), intervalRow,
-            makeLabel("5-hour alert"), fiveHour,
-            makeLabel("Weekly alert"), weekly,
-            makeLabel("Menu-bar window"), menu
-        ])
-        options.orientation = .vertical
-        options.alignment = .leading
-        options.spacing = 6
-        options.frame = NSRect(x: 0, y: 0, width: 360, height: 270)
-        field.widthAnchor.constraint(equalToConstant: 360).isActive = true
-        alert.accessoryView = options
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        state.codexPath = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        state.fiveHourAlert = Int(fiveHour.titleOfSelectedItem?.replacingOccurrences(of: "%", with: "") ?? "") ?? 0
-        state.weeklyAlert = Int(weekly.titleOfSelectedItem?.replacingOccurrences(of: "%", with: "") ?? "") ?? 0
-        state.menuWindow = menu.titleOfSelectedItem ?? "5-hour"
-        state.refreshIntervalMinutes = stepper.integerValue
-        onSettingsChanged?()
-        state.refresh()
+        onRequestSettings?()
     }
 
     @objc private func quitPressed() {
@@ -634,10 +577,6 @@ final class LimitsViewController: NSViewController, NSTableViewDataSource, NSTab
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
-    }
-
-    private func makeLabel(_ text: String) -> NSTextField {
-        panelLabel(text)
     }
 
     private func balanceText(_ credits: UsageCredits?) -> String {

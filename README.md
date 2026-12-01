@@ -29,9 +29,9 @@ The app reads only the data returned by your signed-in Codex CLI. It does not fe
 
 The menu bar labels the remaining percentage by window. The default is **5h**. To show **Week**, open **More** and select **Settings**. If the selected window is unavailable, only the icon appears. A warning icon marks stale data.
 
-Codex Meter refreshes at launch and at the interval set in **Settings**. The default is one minute; the stepper accepts intervals from 1 to 60 minutes. It also refreshes when you open the panel if the last successful update is more than one minute old. Select **Refresh** or press Command-R in the panel to start a refresh. The header shows refresh status and the time of the last successful update. Data becomes stale after twice the configured interval or after a refresh error. Countdown labels update while the panel is open.
+Codex Meter refreshes at launch and at the interval set in **Settings**. The default is one minute. You can set an interval from 1 to 60 minutes. It also refreshes when you open the panel if the last successful update is more than one minute old. Select **Refresh** or press Command-R in the panel to start a refresh. The header shows refresh status and the time of the last successful update. Data becomes stale after twice the configured interval or after a refresh error. Countdown labels update while the panel is open.
 
-In **Settings**, you can enable separate alerts for the 5-hour and weekly windows at 80%, 90%, or 95% used. Alerts are off by default and require macOS notification permission. The app checks usage at each refresh, so it must be running to send alerts. It sends an alert once per window, reset period, and threshold during an app session, and can alert again after a restart. If Codex does not provide a reset time, an alert can fire again after usage falls below its threshold and rises back above it.
+In **Settings**, you can enable separate alerts for the 5-hour and weekly windows at 20%, 10%, or 5% remaining. Alerts are off by default and require macOS notification permission. Settings shows the permission status and can open System Settings when permission is off. Codex Meter checks usage at each refresh, so it must be running to send alerts. It sends an alert once per window, reset period, and threshold during an app session, and can alert again after a restart. If Codex does not provide a reset time, an alert can fire again after the remaining usage rises above its threshold and falls back to it.
 
 The panel shows the banked-reset count and the next known expiry. If the CLI reports available banked resets without details, Codex Meter retries the read once. If details are still unavailable, the panel shows the reported count.
 
@@ -49,7 +49,7 @@ Codex Meter checks these paths in order:
 - `/usr/bin/codex`
 - Each directory in `PATH`
 
-To use a different executable, open **Settings** in the panel and enter its full path. Leave the field empty to use automatic detection. The path is saved in macOS user defaults.
+To use a different executable, open **More** and select **Settings**. Under **Advanced**, clear **Auto-detect Codex CLI**, enter the full path, and select **Save**. Settings shows the executable in use and checks a custom path before saving it.
 
 Codex Meter starts `codex app-server --listen stdio://` to read usage data and process reset requests.
 

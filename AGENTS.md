@@ -18,7 +18,8 @@ xcrun swiftc -parse-as-library \
 xcrun swiftc -parse-as-library \
   Sources/CodexMeter/AppState.swift Sources/CodexMeter/CodexLocator.swift \
   Sources/CodexMeter/CodexAppServerClient.swift Sources/CodexMeter/LimitsViewController.swift \
-  Sources/CodexMeter/Models.swift Tests/LimitsViewChecks.swift -o "$CHECK_DIR/viewchecks"
+  Sources/CodexMeter/Models.swift Sources/CodexMeter/SettingsWindowController.swift \
+  Tests/LimitsViewChecks.swift -o "$CHECK_DIR/viewchecks"
 "$CHECK_DIR/viewchecks"
 ```
 

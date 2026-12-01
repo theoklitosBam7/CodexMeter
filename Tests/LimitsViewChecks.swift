@@ -15,6 +15,7 @@ struct LimitsViewChecks {
         checkResetDetailRefresh(retryFails: true)
         checkSummaryAndPicker()
         checkWorkspaceViews()
+        checkSettings()
     }
 
     private static func checkSummaryAndPicker() {
@@ -169,7 +170,11 @@ struct LimitsViewChecks {
         state.refreshError = CodexMeterError.codexNotFound
         state.onChange?()
         let errorButtons = visibleDescendants(controller.view).compactMap { $0 as? NSButton }
-        precondition(errorButtons.contains { $0.title == "Open Settings…" && $0.isEnabled })
+        let openSettings = errorButtons.first { $0.title == "Open Settings…" && $0.isEnabled }!
+        var settingsRequested = false
+        controller.onRequestSettings = { settingsRequested = true }
+        openSettings.performClick(nil)
+        precondition(settingsRequested)
         precondition(options.isEnabled)
         print("PASS: Settings and the utility menu remain available without a snapshot")
     }
@@ -367,6 +372,53 @@ struct LimitsViewChecks {
             $0.title == "Review Resets…" && $0.isEnabled
         })
         print("PASS: workspace accounts retain returned rate windows and usable banked resets")
+    }
+
+    private static func checkSettings() {
+        let suite = "CodexMeterSettingsChecks.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = AppState(defaults: defaults)
+        state.fiveHourAlert = 90
+        state.refreshIntervalMinutes = 5
+        var saves = 0
+        let settings = SettingsWindowController(state: state) { saves += 1 }
+        let window = settings.window!
+        let content = window.contentView!
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            window.appearance = NSAppearance(named: appearance)
+            content.layoutSubtreeIfNeeded()
+            saveScreenshot(content, name: "settings-\(appearance.rawValue)")
+        }
+        let controls = visibleDescendants(content).compactMap { $0 as? NSControl }
+        let interval = controls.first { $0.accessibilityLabel() == "Refresh interval in minutes" } as! NSTextField
+        let path = controls.first { $0.accessibilityLabel() == "Codex CLI path" } as! NSTextField
+        let threshold = controls.first { $0.accessibilityLabel() == "5-hour alert" } as! NSPopUpButton
+        let autoDetect = controls.compactMap { $0 as? NSButton }.first { $0.title == "Auto-detect Codex CLI" }!
+        let save = controls.compactMap { $0 as? NSButton }.first { $0.title == "Save" }!
+        precondition(content.bounds.contains(save.convert(save.bounds, to: content)))
+        precondition(threshold.titleOfSelectedItem == "10% remaining")
+        precondition(autoDetect.state == .on && !path.isEnabled)
+
+        interval.stringValue = "61"
+        save.performClick(nil)
+        precondition(labelTexts(content).contains("Enter a refresh interval from 1 to 60 minutes."))
+        precondition(saves == 0 && state.refreshIntervalMinutes == 5)
+
+        interval.stringValue = "12"
+        autoDetect.performClick(nil)
+        precondition(autoDetect.state == .off && path.isEnabled)
+        path.stringValue = "/bin"
+        save.performClick(nil)
+        precondition(labelTexts(content).contains("Enter the full path to an executable Codex CLI file."))
+        precondition(saves == 0 && state.codexPath.isEmpty)
+
+        path.stringValue = " /bin/zsh "
+        threshold.selectItem(withTitle: "5% remaining")
+        save.performClick(nil)
+        precondition(saves == 1 && state.refreshIntervalMinutes == 12 && state.codexPath == "/bin/zsh")
+        precondition(state.fiveHourAlert == 95)
+        print("PASS: native Settings validates input and preserves alert preference values")
     }
 
     private static func labelTexts(_ view: NSView) -> [String] {

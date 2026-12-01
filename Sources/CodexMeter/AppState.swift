@@ -1,6 +1,8 @@
 import Foundation
 
 final class AppState {
+    static let alertThresholds = [80, 90, 95]
+
     enum ResetFeedback: Equatable {
         case applied
         case failed(String)
@@ -38,13 +40,18 @@ final class AppState {
     var isLoading: Bool { isRefreshing || isSubmittingReset }
 
     var fiveHourAlert: Int {
-        get { defaults.integer(forKey: "fiveHourAlert") }
+        get { alertThreshold(forKey: "fiveHourAlert") }
         set { defaults.set(newValue, forKey: "fiveHourAlert") }
     }
 
     var weeklyAlert: Int {
-        get { defaults.integer(forKey: "weeklyAlert") }
+        get { alertThreshold(forKey: "weeklyAlert") }
         set { defaults.set(newValue, forKey: "weeklyAlert") }
+    }
+
+    private func alertThreshold(forKey key: String) -> Int {
+        let value = defaults.integer(forKey: key)
+        return Self.alertThresholds.contains(value) ? value : 0
     }
 
     var refreshIntervalMinutes: Int {
@@ -61,7 +68,7 @@ final class AppState {
     }
 
     var menuWindow: String {
-        get { defaults.string(forKey: "menuWindow") ?? "5-hour" }
+        get { defaults.string(forKey: "menuWindow") == "Weekly" ? "Weekly" : "5-hour" }
         set { defaults.set(newValue, forKey: "menuWindow") }
     }
 

@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let popover = NSPopover()
     private var statusItem: NSStatusItem!
     private var controller: LimitsViewController!
+    private var settings: SettingsWindowController?
     private var globalMouseMonitor: Any?
     private var localEventMonitor: Any?
     private var refreshTimer: Timer?
@@ -38,14 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         controller = LimitsViewController(state: state)
         controller.onSnapshotChanged = { [weak self] _ in self?.updateStatusItem() }
         controller.onPreferredPanelSizeChanged = { [weak self] size in self?.resizePopover(to: size) }
-        controller.onSettingsChanged = { [weak self] in
-            guard let self else { return }
-            if self.state.fiveHourAlert > 0 || self.state.weeklyAlert > 0 {
-                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
-            }
-            self.updateStatusItem()
-            self.scheduleRefresh()
-        }
+        controller.onRequestSettings = { [weak self] in self?.showSettings() }
         state.onUsageFetched = { [weak self] snapshot in self?.checkAlerts(snapshot) }
         state.refresh()
         scheduleRefresh()
@@ -66,6 +60,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let height = min(size.height, max(1, visibleHeight - 36))
         let fitted = NSSize(width: size.width, height: height)
         if popover.contentSize != fitted { popover.contentSize = fitted }
+    }
+
+    private func showSettings() {
+        popover.performClose(nil)
+        if settings == nil {
+            settings = SettingsWindowController(state: state) { [weak self] in
+                self?.settingsDidChange()
+            }
+        }
+        settings?.present()
+    }
+
+    private func settingsDidChange() {
+        if state.fiveHourAlert > 0 || state.weeklyAlert > 0 {
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        }
+        updateStatusItem()
+        scheduleRefresh()
+        state.refresh()
     }
 
     private func scheduleRefresh() {
