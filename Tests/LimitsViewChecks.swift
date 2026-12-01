@@ -13,101 +13,174 @@ struct LimitsViewChecks {
         _ = NSApplication.shared
         checkResetDetailRefresh(retryFails: false)
         checkResetDetailRefresh(retryFails: true)
+        checkSummaryAndPicker()
+        checkWorkspaceViews()
+    }
+
+    private static func checkSummaryAndPicker() {
         let now = Date()
-        let state = AppState()
-        state.snapshot = UsageSnapshot(
-            accountID: nil,
-            ordinaryUsageAllowed: true,
-            planType: "plus",
-            windows: [
-                LimitWindow(kind: .fiveHour, usedPercent: 34, durationMinutes: 300,
-                            resetsAt: now.addingTimeInterval(10_000)),
-                LimitWindow(kind: .weekly, usedPercent: 16, durationMinutes: 10_080,
-                            resetsAt: now.addingTimeInterval(470_000))
-            ],
-            availableResetCount: 3,
-            resetCredits: (0..<3).map { index in
-                ResetCredit(id: "sample-\(index)", resetType: "full", status: "available",
-                            grantedAt: now, expiresAt: now.addingTimeInterval(Double(index + 2) * 604_800),
-                            title: "Full reset (Weekly + 5 hr)", detail: nil)
-            },
-            credits: UsageCredits(balance: "0", hasCredits: false, unlimited: false),
-            individualLimit: nil,
-            spendControlReached: nil,
-            rateLimitReachedType: nil,
-            fetchedAt: now
-        )
+        var displayDate = now
+        let state = AppState(now: { displayDate })
+
+        func fixture(credits: [String], account: String = "test-account") -> UsageSnapshot {
+            try! CodexAppServerClient.parseUsage(["result": [
+                "accountId": account,
+                "rateLimits": [
+                    "planType": "plus",
+                    "primary": ["usedPercent": 18, "windowDurationMins": 300,
+                                "resetsAt": now.addingTimeInterval(1_200).timeIntervalSince1970],
+                    "secondary": ["usedPercent": 10, "windowDurationMins": 10_080,
+                                  "resetsAt": now.addingTimeInterval(432_000).timeIntervalSince1970],
+                    "credits": ["balance": "0", "hasCredits": false, "unlimited": false]
+                ],
+                "rateLimitResetCredits": [
+                    "availableCount": credits.count,
+                    "credits": credits.enumerated().map { index, id -> [String: Any] in
+                        [
+                            "id": id, "resetType": "codexRateLimits", "status": "available",
+                            "grantedAt": now.addingTimeInterval(-86_400).timeIntervalSince1970,
+                            "expiresAt": now.addingTimeInterval(10_000 + Double(index) * 86_400).timeIntervalSince1970,
+                            "title": "Full reset (Weekly + 5 hr)"
+                        ]
+                    }
+                ]
+            ]])
+        }
+
+        state.snapshot = fixture(credits: ["soon", "middle", "last"])
         let controller = LimitsViewController(state: state)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 600),
+        _ = controller.view
+        let size = controller.preferredContentSize
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentViewController = controller
         window.contentView?.layoutSubtreeIfNeeded()
 
-        let buttons = descendants(controller.view).compactMap { $0 as? NSButton }
-        precondition(buttons.filter { $0.title == "Use reset" }.count == 3)
-        precondition(buttons.allSatisfy { $0.isEnabled && $0.bezelStyle == .rounded })
-        precondition(buttons.allSatisfy { $0.frame.height >= 28 })
-        let scroll = descendants(controller.view).compactMap { $0 as? NSScrollView }.first!
+        let labels = labelTexts(controller.view)
+        precondition(labels.contains("82% left") && labels.contains("90% left"))
+        precondition(labels.contains("3 available") && labels.contains("0 credits"))
+        precondition(labels.contains { $0.hasPrefix("Next expires ") })
+        precondition(labels.contains("Updated just now"))
+        let controls = visibleDescendants(controller.view).compactMap { $0 as? NSButton }
+        let refresh = controls.first { $0.title == "Refresh" }!
+        let review = controls.first { $0.title == "Review Resets…" }!
+        let options = controls.compactMap { $0 as? NSPopUpButton }.first!
+        precondition(options.itemTitles == ["More", "Settings…", "Quit Codex Meter"])
+        precondition(controls.allSatisfy { $0.frame.height >= 26 })
+        let scroll = visibleDescendants(controller.view).compactMap { $0 as? NSScrollView }.first!
         precondition(scroll.documentView!.isFlipped)
-        let document = scroll.documentView!
-        scroll.contentView.scroll(to: NSPoint(
-            x: 0, y: max(0, document.frame.height - scroll.contentView.bounds.height)
-        ))
-        scroll.reflectScrolledClipView(scroll.contentView)
-        for button in buttons where ["Settings", "Quit"].contains(button.title) {
-            let frame = document.convert(button.bounds, from: button)
-            precondition(scroll.documentVisibleRect.contains(frame),
-                         "Footer actions must be reachable by scrolling")
-        }
-        scroll.contentView.scroll(to: .zero)
-        scroll.reflectScrolledClipView(scroll.contentView)
-        print("PASS: enabled actions have rounded bezels and larger click targets")
-        print("PASS: scroll content starts at the top and footer actions remain reachable")
+        precondition(scroll.documentView!.frame.height <= scroll.contentView.bounds.height + 1,
+                     "Summary should fit without scrolling")
+        precondition(size.height < 450)
+        print("PASS: both limits, next reset, and utility controls fit the compact summary")
 
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             window.appearance = NSAppearance(named: appearance)
             window.contentView?.layoutSubtreeIfNeeded()
-            if let outputDirectory = ProcessInfo.processInfo.environment["SCREENSHOT_DIR"],
-               let bitmap = controller.view.bitmapImageRepForCachingDisplay(in: controller.view.bounds) {
-                controller.view.cacheDisplay(in: controller.view.bounds, to: bitmap)
-                let output = URL(fileURLWithPath: outputDirectory)
-                    .appendingPathComponent("limits-\(appearance.rawValue).png")
-                try! bitmap.representation(using: .png, properties: [:])!.write(to: output)
-                print("Rendered: \(output.path)")
-            }
+            saveScreenshot(controller.view, name: "limits-\(appearance.rawValue)")
+        }
+        let smallState = AppState(now: { now })
+        smallState.snapshot = state.snapshot
+        let smallController = LimitsViewController(state: smallState)
+        let smallView = smallController.view
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: size.width, height: 190))
+        smallView.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(smallView)
+        NSLayoutConstraint.activate([
+            host.widthAnchor.constraint(equalToConstant: size.width),
+            host.heightAnchor.constraint(equalToConstant: 190),
+            smallView.topAnchor.constraint(equalTo: host.topAnchor),
+            smallView.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+            smallView.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            smallView.trailingAnchor.constraint(equalTo: host.trailingAnchor)
+        ])
+        host.layoutSubtreeIfNeeded()
+        let smallScroll = visibleDescendants(smallView).compactMap { $0 as? NSScrollView }.first!
+        precondition(smallScroll.documentView!.frame.height > smallScroll.contentView.bounds.height,
+                     "Small panel must scroll: \(smallView.frame), \(smallScroll.frame), \(smallScroll.documentView!.frame)")
+        let smallControls = visibleDescendants(smallView).compactMap { $0 as? NSButton }
+        for control in smallControls where ["Refresh", "More"].contains(control.title) {
+            precondition(smallView.bounds.contains(control.convert(control.bounds, to: smallView)))
         }
 
+        _ = window.makeFirstResponder(review)
+        displayDate = now.addingTimeInterval(1_300)
+        controller.updateTimes()
+        precondition(window.firstResponder === review)
+        precondition(labelTexts(controller.view).contains("Reset due · Waiting for update"))
+        displayDate = now
         state.isRefreshing = true
         state.onChange?()
-        let loadingButtons = descendants(controller.view).compactMap { $0 as? NSButton }
-        precondition(loadingButtons.filter { ["Refresh", "Use reset"].contains($0.title) }.allSatisfy { !$0.isEnabled })
-        precondition(loadingButtons.filter { ["Settings", "Quit"].contains($0.title) }.allSatisfy { $0.isEnabled })
-        print("PASS: only data actions are disabled during loading")
+        precondition(window.firstResponder === review && refresh.isEnabled)
+        print("PASS: countdown ticks preserve control identity and show overdue resets")
 
-        checkWorkspaceViews(state: state, controller: controller, window: window)
+        review.performClick(nil)
+        precondition(controller.isShowingResetPicker)
+        let table = visibleDescendants(controller.view).compactMap { $0 as? NSTableView }.first!
+        let use = visibleDescendants(controller.view).compactMap { $0 as? NSButton }
+            .first { $0.title == "Use Reset…" }!
+        precondition(table.numberOfRows == 3 && !use.isEnabled)
+        precondition(window.firstResponder === table)
+        table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        state.isRefreshing = false
+        state.onChange?()
+        precondition(use.isEnabled)
 
+        state.snapshot = fixture(credits: ["middle", "last", "soon"])
+        state.onChange?()
+        precondition(table.selectedRow == 0 && use.isEnabled)
+        precondition(window.firstResponder === table)
+
+        let back = visibleDescendants(controller.view).compactMap { $0 as? NSButton }.first { $0.title == "Back" }!
+        back.performClick(nil)
+        precondition(window.firstResponder === review)
+        review.performClick(nil)
+        precondition(table.selectedRow == 0 && use.isEnabled)
+        window.setContentSize(controller.preferredContentSize)
+        window.contentView?.layoutSubtreeIfNeeded()
+        saveScreenshot(controller.view, name: "resets-dark")
+
+        state.snapshot = fixture(credits: ["soon", "last"])
+        state.onChange?()
+        precondition(table.selectedRow == -1 && !use.isEnabled)
+        precondition(labelTexts(controller.view).contains("The selected reset is no longer available."))
+        table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        state.snapshot = fixture(credits: ["soon", "last"], account: "other-account")
+        state.onChange?()
+        precondition(table.selectedRow == -1 && !use.isEnabled)
+        print("PASS: picker keeps selection by ID and invalidates it on removal or account change")
+
+        back.performClick(nil)
         state.resetFeedback = .failed("Reset failed")
         state.onChange?()
-        precondition(!labelTexts(controller.view).contains { $0.hasPrefix("Stale · Updated ") })
+        precondition(!state.isSnapshotStale)
         state.refreshError = CodexMeterError.rpc("Refresh failed")
         state.onChange?()
-        precondition(labelTexts(controller.view).contains { $0.hasPrefix("Stale · Updated ") })
-        precondition(labelTexts(controller.view).contains("Refresh failed"))
+        precondition(state.isSnapshotStale)
+        precondition(labelTexts(controller.view).contains { $0.hasPrefix("Refresh failed · Showing data from ") })
         precondition(labelTexts(controller.view).contains("Reset failed"))
-        precondition(labelTexts(controller.view).contains { $0.hasPrefix("Stale · Updated ") })
         state.refreshError = nil
         state.onChange?()
-        precondition(!labelTexts(controller.view).contains { $0.hasPrefix("Stale · Updated ") })
-        print("PASS: freshness tracks refresh failures independently of reset errors")
+        precondition(!state.isSnapshotStale)
+        precondition(labelTexts(controller.view).contains("Reset failed"))
+        print("PASS: refresh and reset feedback stay independent")
 
         state.snapshot = nil
-        state.isRefreshing = false
         state.refreshError = CodexMeterError.codexNotFound
         state.onChange?()
-        let errorButtons = descendants(controller.view).compactMap { $0 as? NSButton }
-        precondition(errorButtons.contains { $0.title == "Settings" && $0.isEnabled })
-        precondition(errorButtons.contains { $0.title == "Quit" && $0.isEnabled })
-        print("PASS: Settings and Quit remain available without a snapshot")
+        let errorButtons = visibleDescendants(controller.view).compactMap { $0 as? NSButton }
+        precondition(errorButtons.contains { $0.title == "Open Settings…" && $0.isEnabled })
+        precondition(options.isEnabled)
+        print("PASS: Settings and the utility menu remain available without a snapshot")
+    }
+
+    private static func saveScreenshot(_ view: NSView, name: String) {
+        guard let directory = ProcessInfo.processInfo.environment["SCREENSHOT_DIR"],
+              let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let output = URL(fileURLWithPath: directory).appendingPathComponent("\(name).png")
+        try! bitmap.representation(using: .png, properties: [:])!.write(to: output)
+        print("Rendered: \(output.path)")
     }
 
     private static func checkResetDetailRefresh(retryFails: Bool) {
@@ -127,7 +200,7 @@ struct LimitsViewChecks {
         ]])
         let controller = LimitsViewController(state: state)
         precondition(labelTexts(controller.view).contains("3 available"))
-        precondition(!descendants(controller.view).contains { ($0 as? NSButton)?.title == "Use reset" })
+        precondition(!visibleDescendants(controller.view).contains { ($0 as? NSButton)?.title == "Review Resets…" })
 
         var observedDetailRetry = false
         let render = state.onChange
@@ -141,22 +214,25 @@ struct LimitsViewChecks {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         }
 
-        let resetButtons = descendants(controller.view).compactMap { $0 as? NSButton }
-            .filter { $0.title == "Use reset" && $0.isEnabled }
+        let review = visibleDescendants(controller.view).compactMap { $0 as? NSButton }
+            .first { $0.title == "Review Resets…" && $0.isEnabled }
         let labels = labelTexts(controller.view)
         precondition(labels.contains("3 available"))
         precondition(observedDetailRetry && state.pendingResetCount == nil)
         precondition(state.refreshError == nil)
         if retryFails {
-            precondition(resetButtons.isEmpty)
+            precondition(review == nil)
             precondition(labels.contains("Reset details are unavailable."))
             print("PASS: failed detail retry preserves the reported reset count")
             return
         }
-        precondition(resetButtons.count == 3, "Refresh must recover reset rows after a count-only reply")
-        precondition(labels.filter { $0.hasPrefix("Expires in ") }.count == 3)
+        precondition(review != nil, "Refresh must recover reset rows after a count-only reply")
+        precondition(labels.contains { $0.hasPrefix("Next expires ") })
         precondition(!labels.contains("Reset details are unavailable."))
-        print("PASS: automatic refresh recovers reset rows, expiration dates, and buttons")
+        controller.showResetPicker()
+        let table = visibleDescendants(controller.view).compactMap { $0 as? NSTableView }.first!
+        precondition(table.numberOfRows == 3)
+        print("PASS: automatic refresh recovers reset expirations and picker rows")
 
         precondition(state.useReset(creditID: "sample-1"))
         precondition(!state.useReset(creditID: "sample-1"))
@@ -166,6 +242,7 @@ struct LimitsViewChecks {
         }
         precondition(!state.isLoading && state.refreshError == nil)
         precondition(state.resetFeedback == .applied)
+        precondition(!state.canUseReset(creditID: "sample-1"))
         precondition(labelTexts(controller.view).contains("Reset applied."))
         print("PASS: reset feedback survives the follow-up refresh")
     }
@@ -214,8 +291,9 @@ struct LimitsViewChecks {
         }
     }
 
-    private static func checkWorkspaceViews(state: AppState, controller: LimitsViewController, window: NSWindow) {
-        state.isRefreshing = false
+    private static func checkWorkspaceViews() {
+        let state = AppState()
+        let controller = LimitsViewController(state: state)
         state.snapshot = try! CodexAppServerClient.parseUsage(["result": ["rateLimits": [
             "planType": "self_serve_business_usage_based",
             "credits": ["balance": "1234.50", "hasCredits": true, "unlimited": false],
@@ -225,7 +303,6 @@ struct LimitsViewChecks {
             ]
         ]]])
         state.onChange?()
-        window.contentView?.layoutSubtreeIfNeeded()
         let businessLabels = labelTexts(controller.view)
         precondition(businessLabels.contains("Business plan"))
         precondition(businessLabels.contains("AI credits"))
@@ -234,10 +311,10 @@ struct LimitsViewChecks {
         precondition(businessLabels.contains("125.26 of 500 credits used"))
         precondition(!businessLabels.contains("125.256789 of 500 credits used"))
         precondition(businessLabels.contains("75% left"))
-        precondition(businessLabels.contains { $0.hasPrefix("Resets in ") })
+        precondition(businessLabels.contains { $0.hasPrefix("Resets in ") || $0.hasPrefix("Reset due ") })
         precondition(!businessLabels.contains("Banked resets"))
         precondition(!businessLabels.contains("No rate-limit windows were returned by this account."))
-        let progress = descendants(controller.view).compactMap { $0 as? NSProgressIndicator }
+        let progress = visibleDescendants(controller.view).compactMap { $0 as? NSProgressIndicator }
         precondition(progress.contains { !$0.isIndeterminate && $0.doubleValue == 75 })
         print("PASS: Business AI credits and individual spending limit are separate from banked resets")
 
@@ -267,7 +344,6 @@ struct LimitsViewChecks {
         state.onChange?()
         let missingLabels = labelTexts(controller.view)
         precondition(missingLabels.contains("Balance unavailable"))
-        precondition(missingLabels.contains("Codex CLI did not return AI credit data for this account."))
         precondition(missingLabels.contains("Your spending limit has been reached. Contact your workspace owner."))
         precondition(!missingLabels.contains("0 credits"))
         print("PASS: unavailable balances and spending restrictions are explicit")
@@ -287,17 +363,18 @@ struct LimitsViewChecks {
         precondition(mixedLabels.contains("5-hour"))
         precondition(mixedLabels.contains("80% left"))
         precondition(mixedLabels.contains("Banked resets"))
-        precondition(descendants(controller.view).compactMap { $0 as? NSButton }.contains {
-            $0.title == "Use reset" && $0.isEnabled
+        precondition(visibleDescendants(controller.view).compactMap { $0 as? NSButton }.contains {
+            $0.title == "Review Resets…" && $0.isEnabled
         })
         print("PASS: workspace accounts retain returned rate windows and usable banked resets")
     }
 
     private static func labelTexts(_ view: NSView) -> [String] {
-        descendants(view).compactMap { ($0 as? NSTextField)?.stringValue }
+        visibleDescendants(view).compactMap { ($0 as? NSTextField)?.stringValue }
     }
 
-    private static func descendants(_ view: NSView) -> [NSView] {
-        [view] + view.subviews.flatMap { descendants($0) }
+    private static func visibleDescendants(_ view: NSView) -> [NSView] {
+        guard !view.isHidden else { return [] }
+        return [view] + view.subviews.flatMap { visibleDescendants($0) }
     }
 }

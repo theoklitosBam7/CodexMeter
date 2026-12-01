@@ -18,6 +18,7 @@ final class AppState {
     private let defaults: UserDefaults
     let now: () -> Date
     private var configurationRevision = 0
+    private var appliedResetIDs: Set<String> = []
 
     var snapshot: UsageSnapshot?
     var isRefreshing = false
@@ -74,6 +75,7 @@ final class AppState {
             pendingResetCount = nil
             refreshError = nil
             resetFeedback = nil
+            appliedResetIDs.removeAll()
             onChange?()
         }
     }
@@ -114,6 +116,7 @@ final class AppState {
                 case .success(let value):
                     if let previous = self.snapshot, previous.accountID != value.accountID {
                         self.resetFeedback = nil
+                        self.appliedResetIDs.removeAll()
                     }
                     self.snapshot = value
                     self.refreshError = nil
@@ -126,10 +129,12 @@ final class AppState {
         }
     }
 
+    func usableResetCredits(at date: Date) -> [ResetCredit] {
+        (snapshot?.resetCredits ?? []).filter { $0.isAvailable(at: date) && !appliedResetIDs.contains($0.id) }
+    }
+
     func canUseReset(creditID: String) -> Bool {
-        guard !isLoading, !isSnapshotStale, let credits = snapshot?.resetCredits else { return false }
-        let date = now()
-        return credits.contains { $0.id == creditID && $0.isAvailable(at: date) }
+        !isLoading && !isSnapshotStale && usableResetCredits(at: now()).contains { $0.id == creditID }
     }
 
     @discardableResult
@@ -164,6 +169,7 @@ final class AppState {
                 if self.configurationRevision == revision {
                     switch result {
                     case .success:
+                        self.appliedResetIDs.insert(creditID)
                         self.resetFeedback = .applied
                     case .failure(let error):
                         switch error as? CodexMeterError {

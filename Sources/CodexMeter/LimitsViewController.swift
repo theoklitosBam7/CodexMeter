@@ -4,23 +4,77 @@ private final class FlippedDocumentView: NSView {
     override var isFlipped: Bool { true }
 }
 
-final class LimitsViewController: NSViewController {
-    private let state: AppState
-    private let stack = NSStackView()
-    private var countdownTimer: Timer?
-    private var renderedCredits: [ResetCredit] = []
-    private var intervalLabel: NSTextField?
+private final class PanelSurface: NSView {
+    override var isOpaque: Bool { true }
 
-    var onRequestClose: (() -> Void)?
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.windowBackgroundColor.setFill()
+        dirtyRect.fill()
+    }
+}
+
+final class LimitsViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+    private static let width: CGFloat = 392
+    private static let inset: CGFloat = 18
+    private let state: AppState
+    private let header = NSStackView()
+    private let summary = NSStackView()
+    private let summaryScroll = NSScrollView()
+    private let picker = NSView()
+    private let pickerHeading = NSStackView()
+    private let pickerFooter = NSStackView()
+    private let resetTable = NSTableView()
+    private let resetTableScroll = NSScrollView()
+    private let titleLabel = panelLabel("Codex limits", size: 16, weight: .semibold)
+    private let planLabel = panelLabel(size: 12, color: .secondaryLabelColor)
+    private let freshness = panelLabel(size: 12, color: .secondaryLabelColor, wraps: true)
+    private let refresh = NSButton()
+    private let more = NSPopUpButton(frame: .zero, pullsDown: true)
+    private let refreshProblem = panelLabel(color: .systemRed, wraps: true)
+    private let openSettings = NSButton()
+    private lazy var openSettingsRow = panelRow([openSettings, panelSpacer()])
+    private let usageBlock = panelLabel(weight: .medium, wraps: true)
+    private let noUsage = panelLabel(color: .secondaryLabelColor, wraps: true)
+    private let fiveHour = UsageMeter()
+    private let weekly = UsageMeter()
+    private var otherMeters: [UsageMeter] = []
+    private let spending = UsageMeter()
+    private let resetSection = NSStackView()
+    private let resetCount = panelValue()
+    private let resetDetail = panelLabel(size: 12, color: .secondaryLabelColor, wraps: true)
+    private let resetFeedback = panelLabel(size: 12, wraps: true)
+    private let reviewResets = NSButton()
+    private lazy var resetHeading = panelRow([panelLabel("Banked resets", weight: .semibold), panelSpacer(), resetCount])
+    private lazy var resetAction = panelRow([resetDetail, panelSpacer(), reviewResets])
+    private let creditsSection = NSStackView()
+    private let creditBalance = panelValue()
+    private let resetSeparator = NSBox()
+    private let creditsSeparator = NSBox()
+    private let back = NSButton()
+    private let pickerDetail = panelLabel(size: 12, color: .secondaryLabelColor, wraps: true)
+    private let pickerFeedback = panelLabel(size: 12, wraps: true)
+    private let useReset = NSButton()
+    private var countdownTimer: Timer?
+    private var displayedCredits: [ResetCredit] = []
+    private var selectedCreditID: String?
+    private var pickerAccountID: String?
+    private var updatingSelection = false
+    private var selectionNotice: String?
+    private var announcedFeedback: AppState.ResetFeedback?
+    private var intervalLabel: NSTextField?
+    private(set) var isShowingResetPicker = false
+
     var onSnapshotChanged: ((UsageSnapshot?) -> Void)?
     var onSettingsChanged: (() -> Void)?
+    var onPreferredPanelSizeChanged: ((NSSize) -> Void)?
 
     init(state: AppState) {
         self.state = state
         super.init(nibName: nil, bundle: nil)
         state.onChange = { [weak self] in
-            self?.render()
-            self?.onSnapshotChanged?(self?.state.snapshot)
+            guard let self else { return }
+            self.update()
+            self.onSnapshotChanged?(self.state.snapshot)
         }
     }
 
@@ -29,394 +83,477 @@ final class LimitsViewController: NSViewController {
     }
 
     override func loadView() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 600))
-        let scroll = NSScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.hasVerticalScroller = true
-        scroll.drawsBackground = false
-        scroll.borderType = .noBorder
-
-        let document = FlippedDocumentView()
-        document.translatesAutoresizingMaskIntoConstraints = false
-
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 16
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        document.addSubview(stack)
-        scroll.documentView = document
-        root.addSubview(scroll)
+        let root = PanelSurface(frame: NSRect(x: 0, y: 0, width: Self.width, height: 330))
+        configureHeader()
+        configureSummary()
+        configurePicker()
+        let divider = NSBox()
+        divider.boxType = .separator
+        for child in [header, divider, summaryScroll, picker] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(child)
+        }
 
         NSLayoutConstraint.activate([
-            root.widthAnchor.constraint(equalToConstant: 420),
-            root.heightAnchor.constraint(equalToConstant: 600),
-            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: root.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -20),
-            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 20),
-            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -20)
+            header.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
+            header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: Self.inset),
+            header.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -Self.inset),
+            divider.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 10),
+            divider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            summaryScroll.topAnchor.constraint(equalTo: divider.bottomAnchor),
+            summaryScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            summaryScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            summaryScroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            picker.topAnchor.constraint(equalTo: divider.bottomAnchor),
+            picker.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            picker.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            picker.bottomAnchor.constraint(equalTo: root.bottomAnchor)
         ])
 
+        picker.isHidden = true
         view = root
-        render()
+        update()
     }
 
     func prepareForDisplay() {
-        if state.snapshot == nil || Date().timeIntervalSince(state.snapshot?.fetchedAt ?? .distantPast) > 60 {
+        if state.snapshot == nil || state.now().timeIntervalSince(state.snapshot?.fetchedAt ?? .distantPast) > 60 {
             state.refresh()
         }
-        startCountdownTimer()
-        render()
+        countdownTimer?.invalidate()
+        let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+            self?.updateTimes()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        countdownTimer = timer
+        _ = view
+        update()
     }
 
     func didHide() {
         countdownTimer?.invalidate()
         countdownTimer = nil
+        showSummary(restoreFocus: false)
     }
 
-    private func startCountdownTimer() {
-        countdownTimer?.invalidate()
-        countdownTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            self?.render()
-        }
-        if let countdownTimer {
-            RunLoop.main.add(countdownTimer, forMode: .common)
-        }
-    }
-
-    private func render() {
-        guard isViewLoaded else { return }
-        stack.arrangedSubviews.forEach {
-            stack.removeArrangedSubview($0)
-            $0.removeFromSuperview()
-        }
-        renderedCredits = []
-
-        addMainView(makeHeader())
-
-        if let snapshot = state.snapshot {
-            addLimits(snapshot)
-            if snapshot.isWorkspacePlan || snapshot.credits != nil || snapshot.individualLimit != nil {
-                addSeparator()
-                addAICredits(snapshot)
-            }
-            if !snapshot.isWorkspacePlan || (state.pendingResetCount ?? snapshot.availableResetCount ?? 0) > 0 ||
-                snapshot.resetCredits?.contains(where: \.isAvailable) == true {
-                addSeparator()
-                addResets(snapshot)
-            }
-        } else if state.isLoading {
-            let row = NSStackView()
-            row.orientation = .horizontal
-            row.spacing = 8
-            let spinner = NSProgressIndicator()
-            spinner.style = .spinning
-            spinner.controlSize = .small
-            spinner.startAnimation(nil)
-            row.addArrangedSubview(spinner)
-            row.addArrangedSubview(makeLabel("Reading Codex usage…", color: .secondaryLabelColor))
-            addMainView(row)
-        } else {
-            addMainView(makeWrappedLabel(
-                "Open the menu or press Refresh to read your Codex limits.",
-                color: .secondaryLabelColor
-            ))
-        }
-
-        if let error = state.refreshError {
-            addMainView(makeWrappedLabel(error.localizedDescription, color: .systemRed))
-        }
-        if let feedback = state.resetFeedback {
-            addMainView(makeWrappedLabel(feedback.message, color: feedback == .applied ? .secondaryLabelColor : .systemRed))
-        }
-
-        addSeparator()
-        addMainView(makeFooter(state.snapshot))
-    }
-
-    private func makeHeader() -> NSView {
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 8
-        row.translatesAutoresizingMaskIntoConstraints = false
-
-        let titleBox = NSStackView()
-        titleBox.orientation = .vertical
-        titleBox.alignment = .leading
-        titleBox.spacing = 4
-        titleBox.addArrangedSubview(makeLabel("Codex limits", size: 17, weight: .semibold))
-        if let plan = state.snapshot?.planDisplayName {
-            titleBox.addArrangedSubview(makeLabel("\(plan) plan", size: 12, color: .secondaryLabelColor))
-        }
-        row.addArrangedSubview(titleBox)
-
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        row.addArrangedSubview(spacer)
-
-        if state.isLoading {
-            let spinner = NSProgressIndicator()
-            spinner.style = .spinning
-            spinner.controlSize = .small
-            spinner.startAnimation(nil)
-            row.addArrangedSubview(spinner)
-        }
-
-        let refresh = makeActionButton("Refresh", action: #selector(refreshPressed))
+    private func configureHeader() {
+        configureButton(refresh, title: "Refresh", action: #selector(refreshPressed))
         refresh.toolTip = "Read the latest Codex usage"
-        refresh.isEnabled = !state.isLoading
-        row.addArrangedSubview(refresh)
-        return row
+        refresh.keyEquivalent = "r"
+        refresh.keyEquivalentModifierMask = [.command]
+
+        more.addItems(withTitles: ["More", "Settings…", "Quit Codex Meter"])
+        more.setAccessibilityLabel("More options")
+        more.toolTip = "Settings and Quit"
+        more.setContentCompressionResistancePriority(.required, for: .horizontal)
+        more.heightAnchor.constraint(greaterThanOrEqualToConstant: 26).isActive = true
+        more.item(at: 1)?.target = self
+        more.item(at: 1)?.action = #selector(settingsPressed)
+        more.item(at: 2)?.target = self
+        more.item(at: 2)?.action = #selector(quitPressed)
+
+        planLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let identity = panelRow([titleLabel, planLabel], spacing: 7)
+        let toolbar = panelRow([identity, panelSpacer(), refresh, more], spacing: 6)
+
+        configureColumn(header, spacing: 4)
+        setRows([toolbar, freshness], in: header)
     }
 
-    private func addLimits(_ snapshot: UsageSnapshot) {
-        let now = Date()
-        if let five = snapshot.fiveHour { addMainView(makeLimitView(five, now: now)) }
-        if let weekly = snapshot.weekly { addMainView(makeLimitView(weekly, now: now)) }
-        for window in snapshot.windows where window.kind == .other {
-            addMainView(makeLimitView(window, now: now))
-        }
+    private func configureSummary() {
+        configureButton(openSettings, title: "Open Settings…", action: #selector(settingsPressed))
+        configureButton(reviewResets, title: "Review Resets…", action: #selector(showResetPicker))
+        reviewResets.bezelColor = .controlAccentColor
+        resetSeparator.boxType = .separator
+        creditsSeparator.boxType = .separator
 
-        if snapshot.windows.isEmpty && !snapshot.isWorkspacePlan &&
-            snapshot.credits == nil && snapshot.individualLimit == nil {
-            addMainView(makeWrappedLabel(
-                "No rate-limit windows were returned by this account.",
-                color: .secondaryLabelColor
-            ))
-        }
-        if let message = snapshot.blockedUsageMessage {
-            addMainView(makeWrappedLabel(message, color: .systemOrange))
-        }
+        configureColumn(resetSection, spacing: 5)
+        configureColumn(creditsSection, spacing: 7)
+        setRows([panelRow([panelLabel("AI credits", weight: .semibold), panelSpacer(), creditBalance])],
+                in: creditsSection)
+
+        let document = FlippedDocumentView()
+        configureColumn(summary, spacing: 11)
+        summary.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(summary)
+        configureScroll(summaryScroll)
+        summaryScroll.documentView = document
+        document.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            document.widthAnchor.constraint(equalTo: summaryScroll.contentView.widthAnchor),
+            summary.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: Self.inset),
+            summary.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -Self.inset),
+            summary.topAnchor.constraint(equalTo: document.topAnchor, constant: 11),
+            summary.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -15)
+        ])
+
+        resetDetail.preferredMaxLayoutWidth = 225
+        setRows([resetHeading], in: resetSection)
     }
 
-    private func makeLimitView(_ window: LimitWindow, now: Date) -> NSView {
-        let box = NSStackView()
-        box.orientation = .vertical
-        box.alignment = .leading
-        box.spacing = 8
+    private func configurePicker() {
+        configureButton(back, title: "Back", action: #selector(backPressed))
+        configureButton(useReset, title: "Use Reset…", action: #selector(confirmSelectedReset))
+        useReset.isEnabled = false
 
-        let top = NSStackView()
-        top.orientation = .horizontal
-        top.addArrangedSubview(makeLabel(window.kind.rawValue, weight: .medium))
-        top.addArrangedSubview(flexibleSpacer())
-        top.addArrangedSubview(makeLabel("\(window.remainingPercent)% left", size: 14, weight: .semibold,
-                                         color: window.remainingPercent < 15 ? .systemRed : .labelColor))
-        box.addArrangedSubview(top)
-        top.translatesAutoresizingMaskIntoConstraints = false
-        top.widthAnchor.constraint(equalTo: box.widthAnchor).isActive = true
+        configureColumn(pickerHeading, spacing: 6)
+        setRows([panelRow([back, panelLabel("Banked resets", size: 14, weight: .semibold)]), pickerDetail],
+                in: pickerHeading)
+        configureColumn(pickerFooter, spacing: 6)
+        setRows([pickerFeedback, panelRow([panelSpacer(), useReset])], in: pickerFooter)
 
-        let progress = NSProgressIndicator()
-        progress.style = .bar
-        progress.isIndeterminate = false
-        progress.minValue = 0
-        progress.maxValue = 100
-        progress.doubleValue = Double(window.remainingPercent)
-        progress.controlSize = .regular
-        box.addArrangedSubview(progress)
-        progress.translatesAutoresizingMaskIntoConstraints = false
-        progress.widthAnchor.constraint(equalTo: box.widthAnchor).isActive = true
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("reset"))
+        column.resizingMask = .autoresizingMask
+        resetTable.addTableColumn(column)
+        resetTable.headerView = nil
+        resetTable.rowHeight = 43
+        resetTable.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        resetTable.usesAlternatingRowBackgroundColors = true
+        resetTable.delegate = self
+        resetTable.dataSource = self
+        resetTable.setAccessibilityLabel("Available banked resets")
+        configureScroll(resetTableScroll)
+        resetTableScroll.borderType = .bezelBorder
+        resetTableScroll.documentView = resetTable
 
-        let bottom = NSStackView()
-        bottom.orientation = .horizontal
-        if let reset = window.resetsAt {
-            bottom.addArrangedSubview(makeLabel(
-                "Resets in \(reset.timeIntervalSince(now).compactCountdown)",
-                size: 11,
-                color: .secondaryLabelColor
-            ))
-            bottom.addArrangedSubview(flexibleSpacer())
-            bottom.addArrangedSubview(makeLabel(
-                formatResetDate(reset, weekly: window.kind == .weekly),
-                size: 11,
-                color: .secondaryLabelColor
-            ))
-        } else {
-            bottom.addArrangedSubview(makeLabel("Reset time unavailable", size: 11, color: .secondaryLabelColor))
+        for child in [pickerHeading, resetTableScroll, pickerFooter] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            picker.addSubview(child)
+            child.leadingAnchor.constraint(equalTo: picker.leadingAnchor, constant: Self.inset).isActive = true
+            child.trailingAnchor.constraint(equalTo: picker.trailingAnchor, constant: -Self.inset).isActive = true
         }
-        box.addArrangedSubview(bottom)
-        bottom.translatesAutoresizingMaskIntoConstraints = false
-        bottom.widthAnchor.constraint(equalTo: box.widthAnchor).isActive = true
-        return box
+        NSLayoutConstraint.activate([
+            pickerHeading.topAnchor.constraint(equalTo: picker.topAnchor, constant: 11),
+            resetTableScroll.topAnchor.constraint(equalTo: pickerHeading.bottomAnchor, constant: 8),
+            resetTableScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 0),
+            pickerFooter.topAnchor.constraint(equalTo: resetTableScroll.bottomAnchor, constant: 8),
+            pickerFooter.bottomAnchor.constraint(equalTo: picker.bottomAnchor, constant: -14)
+        ])
     }
 
-    private func addAICredits(_ snapshot: UsageSnapshot) {
-        let heading = NSStackView()
-        heading.orientation = .horizontal
-        heading.addArrangedSubview(makeLabel("AI credits", weight: .medium))
-        heading.addArrangedSubview(flexibleSpacer())
+    private func update() {
+        guard isViewLoaded else { return }
+        let snapshot = state.snapshot
+        let date = state.now()
+        let summaryOffset = summaryScroll.contentView.bounds.origin
+        planLabel.stringValue = snapshot?.planDisplayName.map { "\($0) plan" } ?? ""
+        refresh.isEnabled = !state.isSubmittingReset
 
-        let balanceText: String
-        if snapshot.credits?.unlimited == true {
-            balanceText = "Unlimited"
-        } else if let balance = snapshot.credits?.balance {
-            balanceText = "\(balance) credits"
-        } else if snapshot.credits?.hasCredits == true {
-            balanceText = "Available, balance unavailable"
-        } else if snapshot.credits?.hasCredits == false {
-            balanceText = "No credits available"
-        } else {
-            balanceText = "Balance unavailable"
+        var rows: [NSView] = []
+        if let error = state.refreshError {
+            refreshProblem.stringValue = error.localizedDescription
+            rows.append(refreshProblem)
+            if case .codexNotFound? = error as? CodexMeterError {
+                rows.append(openSettingsRow)
+            }
         }
-        heading.addArrangedSubview(makeLabel(balanceText, weight: .semibold))
-        addMainView(heading)
-
-        if snapshot.credits?.hasCredits == false && snapshot.credits?.unlimited != true &&
-            snapshot.credits?.balance != nil {
-            addMainView(makeLabel("No AI credits available.", size: 11, color: .secondaryLabelColor))
+        if let message = snapshot?.blockedUsageMessage {
+            usageBlock.stringValue = message
+            rows.append(usageBlock)
         }
-        if snapshot.credits == nil {
-            addMainView(makeWrappedLabel(
-                "Codex CLI did not return AI credit data for this account.",
-                color: .secondaryLabelColor
-            ))
-        }
+        if let snapshot {
+            if let window = snapshot.fiveHour {
+                fiveHour.setUsage(window)
+                rows.append(fiveHour)
+            }
+            if let window = snapshot.weekly {
+                weekly.setUsage(window)
+                rows.append(weekly)
+            }
+            let otherWindows = snapshot.windows.filter { $0.kind == .other }
+            while otherMeters.count < otherWindows.count {
+                otherMeters.append(UsageMeter())
+            }
+            for (window, meter) in zip(otherWindows, otherMeters) {
+                meter.setUsage(window)
+                rows.append(meter)
+            }
 
-        if let limit = snapshot.individualLimit {
-            let box = NSStackView()
-            box.orientation = .vertical
-            box.alignment = .leading
-            box.spacing = 8
-            box.addArrangedSubview(makeLabel("Your spending limit", weight: .medium))
-            box.addArrangedSubview(makeLabel("\(limit.formattedUsed) of \(limit.limit) credits used"))
-            box.addArrangedSubview(makeLabel(
-                "\(limit.clampedRemainingPercent)% left", weight: .semibold,
-                color: limit.clampedRemainingPercent < 15 ? .systemRed : .labelColor
-            ))
+            if snapshot.windows.isEmpty && !snapshot.isWorkspacePlan && snapshot.credits == nil &&
+                snapshot.individualLimit == nil && snapshot.blockedUsageMessage == nil {
+                noUsage.stringValue = "No usage limits are available for this account."
+                rows.append(noUsage)
+            }
 
-            let progress = NSProgressIndicator()
-            progress.style = .bar
-            progress.isIndeterminate = false
-            progress.minValue = 0
-            progress.maxValue = 100
-            progress.doubleValue = Double(limit.clampedRemainingPercent)
-            box.addArrangedSubview(progress)
-            progress.translatesAutoresizingMaskIntoConstraints = false
-            progress.widthAnchor.constraint(equalTo: box.widthAnchor).isActive = true
+            if !snapshot.isWorkspacePlan || (state.pendingResetCount ?? snapshot.availableResetCount ?? 0) > 0 ||
+                snapshot.resetCredits?.contains(where: \.isAvailable) == true || state.resetFeedback != nil {
+                if !rows.isEmpty { rows.append(resetSeparator) }
+                rows.append(resetSection)
+            }
 
-            box.addArrangedSubview(makeLabel(
-                "Resets in \(limit.resetsAt.timeIntervalSinceNow.compactCountdown)",
-                size: 11, color: .secondaryLabelColor
-            ))
-            box.addArrangedSubview(makeLabel(formatFullDate(limit.resetsAt), size: 11, color: .secondaryLabelColor))
-            addMainView(box)
-        }
-    }
-
-    private func addResets(_ snapshot: UsageSnapshot) {
-        let heading = NSStackView()
-        heading.orientation = .horizontal
-        heading.addArrangedSubview(makeLabel("Banked resets", weight: .medium))
-        heading.addArrangedSubview(flexibleSpacer())
-        let count = state.pendingResetCount ?? snapshot.availableResetCount
-        let countText = count.map { "\($0) available" } ?? "Count unavailable"
-        heading.addArrangedSubview(makeLabel(countText, color: .secondaryLabelColor))
-        addMainView(heading)
-
-        if state.pendingResetCount != nil {
-            addMainView(makeLabel("Checking reset details…", size: 11, color: .secondaryLabelColor))
-            return
-        }
-        if let credits = snapshot.resetCredits {
-            let available = credits.filter { $0.isAvailable(at: state.now()) }
-            if available.isEmpty {
-                addMainView(makeLabel("No banked resets available.", size: 11, color: .secondaryLabelColor))
-            } else {
-                for credit in available {
-                    renderedCredits.append(credit)
-                    addMainView(makeResetView(credit, index: renderedCredits.count - 1))
+            if snapshot.isWorkspacePlan || snapshot.credits != nil || snapshot.individualLimit != nil {
+                if !rows.isEmpty { rows.append(creditsSeparator) }
+                creditBalance.stringValue = balanceText(snapshot.credits)
+                rows.append(creditsSection)
+                if let limit = snapshot.individualLimit {
+                    spending.set(title: "Your spending limit", percent: limit.clampedRemainingPercent,
+                                 resetsAt: limit.resetsAt, details: "\(limit.formattedUsed) of \(limit.limit) credits used")
+                    rows.append(spending)
                 }
             }
-        } else if (count ?? 0) > 0 {
-            addMainView(makeLabel("Reset details are unavailable.", size: 11, color: .secondaryLabelColor))
+        } else if state.pendingResetCount != nil {
+            rows.append(resetSection)
+        } else if state.refreshError == nil && !state.isRefreshing {
+            noUsage.stringValue = "Select Refresh to read your Codex usage."
+            rows.append(noUsage)
         }
+
+        let focused = view.window?.firstResponder
+        let needsFocus = (focused === reviewResets && rows.allSatisfy { $0 !== resetSection }) ||
+            (focused === openSettings && rows.allSatisfy { $0 !== openSettingsRow })
+        setRows(rows, in: summary)
+        if needsFocus {
+            view.window?.makeFirstResponder(refresh.isEnabled ? refresh : more)
+        }
+        updateTimes(at: date)
+        view.layoutSubtreeIfNeeded()
+        summaryScroll.contentView.scroll(to: summaryOffset)
+        summaryScroll.reflectScrolledClipView(summaryScroll.contentView)
+        announceResetFeedback()
     }
 
-    private func makeResetView(_ credit: ResetCredit, index: Int) -> NSView {
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 8
+    func updateTimes() {
+        guard isViewLoaded else { return }
+        updateTimes(at: state.now())
+    }
 
-        let text = NSStackView()
-        text.orientation = .vertical
-        text.alignment = .leading
-        text.spacing = 4
-        text.addArrangedSubview(makeLabel(credit.title ?? "Full reset", size: 12))
-        if let expires = credit.expiresAt {
-            text.addArrangedSubview(makeLabel(
-                "Expires in \(expires.timeIntervalSinceNow.compactCountdown)",
-                size: 11, color: .secondaryLabelColor
-            ))
-            text.addArrangedSubview(makeLabel(formatFullDate(expires), size: 11, color: .secondaryLabelColor))
+    private func updateTimes(at date: Date) {
+        if state.isRefreshing {
+            freshness.stringValue = state.snapshot == nil ? "Reading Codex usage…" : "Updating…"
+        } else if state.refreshError != nil {
+            if let snapshot = state.snapshot {
+                freshness.stringValue = "Refresh failed · Showing data from \(panelDate(snapshot.fetchedAt, now: date))"
+            } else {
+                freshness.stringValue = "Usage unavailable"
+            }
+        } else if let snapshot = state.snapshot {
+            if state.isSnapshotStale {
+                freshness.stringValue = "Stale · Updated \(panelDate(snapshot.fetchedAt, now: date))"
+            } else if date.timeIntervalSince(snapshot.fetchedAt) < 60 {
+                freshness.stringValue = "Updated just now"
+            } else {
+                freshness.stringValue = "Updated \(panelDate(snapshot.fetchedAt, now: date))"
+            }
         } else {
-            text.addArrangedSubview(makeLabel("No expiration supplied", size: 10, color: .secondaryLabelColor))
+            freshness.stringValue = "Waiting for first update"
         }
-        row.addArrangedSubview(text)
-        row.addArrangedSubview(flexibleSpacer())
+        let exactUpdate = state.snapshot?.fetchedAt.panelTimestamp
+        freshness.toolTip = exactUpdate.map { "Last successful update: \($0)" }
+        freshness.setAccessibilityLabel(exactUpdate.map { "\(freshness.stringValue). Last successful update: \($0)" }
+                                         ?? freshness.stringValue)
 
-        let use = makeActionButton("Use reset", action: #selector(useResetPressed(_:)))
-        use.toolTip = "Use this credit after confirmation"
-        use.setAccessibilityLabel("Use \(credit.title ?? "full reset")")
-        use.tag = index
-        use.isEnabled = state.canUseReset(creditID: credit.id)
-        row.addArrangedSubview(use)
-        return row
+        for meter in [fiveHour, weekly, spending] + otherMeters {
+            meter.updateTime(date)
+        }
+
+        updateResets(at: date)
+        updatePreferredSize()
     }
 
-    private func makeFooter(_ snapshot: UsageSnapshot?) -> NSView {
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 8
-        let updateText: String
-        if let snapshot {
-            updateText = "\(state.isSnapshotStale ? "Stale · " : "")Updated \(formatFullDate(snapshot.fetchedAt))"
+    private func updateResets(at date: Date) {
+        let snapshot = state.snapshot
+        let count = state.pendingResetCount ?? snapshot?.availableResetCount
+        var seenIDs: Set<String> = []
+        let credits = state.usableResetCredits(at: date).filter {
+            seenIDs.insert($0.id).inserted
+        }.sorted { first, second in
+            let firstExpiry = first.expiresAt ?? .distantFuture
+            let secondExpiry = second.expiresAt ?? .distantFuture
+            return firstExpiry == secondExpiry ? first.id < second.id : firstExpiry < secondExpiry
+        }
+
+        resetCount.stringValue = count.map { "\($0) available" } ?? "Count unavailable"
+        let capped = (count ?? 0) > credits.count && !credits.isEmpty
+        if state.pendingResetCount != nil {
+            resetDetail.stringValue = "Checking reset details…"
+        } else if let expiry = credits.first?.expiresAt {
+            let prefix = capped ? "Next shown reset expires" : "Next expires"
+            resetDetail.stringValue = "\(prefix) \(panelDate(expiry, now: date))"
+        } else if !credits.isEmpty {
+            resetDetail.stringValue = "Expiry unavailable"
+        } else if count == 0 {
+            resetDetail.stringValue = ""
         } else {
-            updateText = "Not updated yet"
+            resetDetail.stringValue = "Reset details are unavailable."
         }
-        row.addArrangedSubview(makeLabel(updateText, size: 11, color: .secondaryLabelColor))
-        row.addArrangedSubview(flexibleSpacer())
+        resetFeedback.stringValue = state.resetFeedback?.message ?? ""
+        resetFeedback.textColor = state.resetFeedback == .applied ? .labelColor : .systemRed
 
-        let settings = makeActionButton("Settings", action: #selector(settingsPressed), prominent: false)
-        row.addArrangedSubview(settings)
+        let hadReviewFocus = view.window?.firstResponder === reviewResets
+        reviewResets.isHidden = credits.isEmpty
+        let showsDetail = !resetDetail.stringValue.isEmpty || !credits.isEmpty
+        setRows([resetHeading] + (showsDetail ? [resetAction] : []) +
+                (resetFeedback.stringValue.isEmpty ? [] : [resetFeedback]), in: resetSection)
 
-        let quit = makeActionButton("Quit", action: #selector(quitPressed), prominent: false)
-        row.addArrangedSubview(quit)
-        return row
+        if pickerAccountID != snapshot?.accountID || snapshot == nil {
+            pickerAccountID = snapshot?.accountID
+            if selectedCreditID != nil { postSelectionNotice("Choose a reset for the current account.") }
+            selectedCreditID = nil
+        }
+        if let selectedCreditID, !credits.contains(where: { $0.id == selectedCreditID }) {
+            self.selectedCreditID = nil
+            postSelectionNotice("The selected reset is no longer available.")
+        }
+        let selectedRow = credits.firstIndex { $0.id == selectedCreditID }
+        let rowsChanged = credits != displayedCredits
+        if rowsChanged || resetTable.selectedRow != (selectedRow ?? -1) {
+            let offset = resetTableScroll.contentView.bounds.origin
+            updatingSelection = true
+            if rowsChanged {
+                displayedCredits = credits
+                resetTable.reloadData()
+            }
+            if let row = selectedRow {
+                resetTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            } else {
+                resetTable.deselectAll(nil)
+            }
+            updatingSelection = false
+            resetTableScroll.contentView.scroll(to: offset)
+            resetTableScroll.reflectScrolledClipView(resetTableScroll.contentView)
+        }
+        if state.pendingResetCount != nil {
+            pickerDetail.stringValue = "Checking reset details…"
+        } else if capped, let count {
+            pickerDetail.stringValue = "Showing \(credits.count) of \(count) reported resets."
+        } else if credits.isEmpty {
+            pickerDetail.stringValue = count == 0 ? "No banked resets available." : "Reset details are unavailable."
+        } else {
+            pickerDetail.stringValue = resetCount.stringValue
+        }
+        pickerFeedback.stringValue = state.isSubmittingReset ? "Applying reset…" :
+            state.resetFeedback?.message ?? selectionNotice ?? ""
+        pickerFeedback.textColor = state.resetFeedback == nil ? .secondaryLabelColor : resetFeedback.textColor
+        useReset.isEnabled = selectedCreditID.map { state.canUseReset(creditID: $0) } ?? false
+        if credits.isEmpty {
+            if hadReviewFocus {
+                view.window?.makeFirstResponder(refresh.isEnabled ? refresh : more)
+            } else if isShowingResetPicker && view.window?.firstResponder === resetTable {
+                view.window?.makeFirstResponder(back)
+            }
+        }
     }
 
-    private func addMainView(_ view: NSView) {
-        stack.addArrangedSubview(view)
-        view.translatesAutoresizingMaskIntoConstraints = false
-        view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+    private func updatePreferredSize() {
+        let headerHeight = header.fittingSize.height + 26
+        let contentHeight: CGFloat
+        if isShowingResetPicker {
+            let rowHeight = resetTable.rowHeight + resetTable.intercellSpacing.height
+            let tableHeight = rowHeight * CGFloat(max(1, min(displayedCredits.count, 6))) + 4
+            contentHeight = pickerHeading.fittingSize.height + pickerFooter.fittingSize.height + tableHeight + 41
+        } else {
+            contentHeight = summary.fittingSize.height + 26
+        }
+        let desired = NSSize(width: Self.width, height: ceil(headerHeight + contentHeight))
+        if preferredContentSize != desired {
+            preferredContentSize = desired
+            onPreferredPanelSizeChanged?(desired)
+        }
     }
 
-    private func addSeparator() {
-        let line = NSBox()
-        line.boxType = .separator
-        addMainView(line)
+    @objc func showResetPicker() {
+        guard !displayedCredits.isEmpty else { return }
+        isShowingResetPicker = true
+        summaryScroll.isHidden = true
+        picker.isHidden = false
+        updatePreferredSize()
+        view.window?.recalculateKeyViewLoop()
+        view.window?.makeFirstResponder(resetTable)
+    }
+
+    private func showSummary(restoreFocus: Bool) {
+        guard isViewLoaded, isShowingResetPicker else { return }
+        isShowingResetPicker = false
+        picker.isHidden = true
+        summaryScroll.isHidden = false
+        updatePreferredSize()
+        view.window?.recalculateKeyViewLoop()
+        if restoreFocus {
+            view.window?.makeFirstResponder(reviewResets.isHidden ? more : reviewResets)
+        }
+    }
+
+    @objc private func backPressed() {
+        showSummary(restoreFocus: true)
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        displayedCredits.count
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let credit = displayedCredits[row]
+        let title = credit.title ?? "Banked reset"
+        let expiry = credit.expiresAt.map { "Expires \($0.panelTimestamp)" } ?? "Expiry unavailable"
+        let cell = NSTableCellView()
+        let labels = NSStackView()
+        configureColumn(labels, spacing: 2)
+        setRows([panelLabel(title, weight: .medium), panelLabel(expiry, size: 12, color: .secondaryLabelColor)], in: labels)
+        labels.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(labels)
+        NSLayoutConstraint.activate([
+            labels.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
+            labels.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8),
+            labels.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+        ])
+        cell.setAccessibilityLabel("Reset \(row + 1) of \(displayedCredits.count), \(title), \(expiry)")
+        return cell
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard !updatingSelection else { return }
+        let row = resetTable.selectedRow
+        selectedCreditID = displayedCredits.indices.contains(row) ? displayedCredits[row].id : nil
+        selectionNotice = nil
+        updateTimes()
+    }
+
+    @objc private func confirmSelectedReset() {
+        guard let id = selectedCreditID, state.canUseReset(creditID: id),
+              let credit = displayedCredits.first(where: { $0.id == id }) else { return }
+        let accountID = state.snapshot?.accountID
+        let alert = NSAlert()
+        alert.messageText = "Use one banked reset?"
+        let title = credit.title ?? "Banked reset"
+        let expiry = credit.expiresAt.map { " Expires \($0.panelTimestamp)." } ?? ""
+        alert.informativeText = "\(title). This spends one banked reset and changes your reset schedule.\(expiry)"
+        alert.alertStyle = .warning
+        let confirm = alert.addButton(withTitle: "Use Reset")
+        let cancel = alert.addButton(withTitle: "Cancel")
+        confirm.keyEquivalent = ""
+        cancel.keyEquivalent = "\u{1B}"
+        alert.window.defaultButtonCell = nil
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard selectedCreditID == id, state.snapshot?.accountID == accountID, state.useReset(creditID: id) else {
+            postSelectionNotice("Check the selected reset and try again.")
+            updateTimes()
+            return
+        }
+    }
+
+    private func postSelectionNotice(_ notice: String) {
+        selectionNotice = notice
+        if isShowingResetPicker { announce(notice) }
+    }
+
+    private func announceResetFeedback() {
+        let feedback = state.resetFeedback
+        guard feedback != announcedFeedback else { return }
+        announcedFeedback = feedback
+        if let feedback, view.window?.isVisible == true {
+            announce(feedback.message)
+        }
+    }
+
+    private func announce(_ message: String) {
+        NSAccessibility.post(element: view, notification: .announcementRequested, userInfo: [
+            .announcement: message,
+            .priority: NSAccessibilityPriorityLevel.medium.rawValue
+        ])
     }
 
     @objc private func refreshPressed() {
         state.refresh()
-    }
-
-    @objc private func useResetPressed(_ sender: NSButton) {
-        guard renderedCredits.indices.contains(sender.tag) else { return }
-        let credit = renderedCredits[sender.tag]
-        let alert = NSAlert()
-        alert.messageText = "Use this banked reset?"
-        alert.informativeText = "This consumes “\(credit.title ?? "Full reset")” and changes your Codex reset schedule."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Use Reset")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        state.useReset(creditID: credit.id)
     }
 
     @objc private func intervalChanged(_ sender: NSStepper) {
@@ -483,71 +620,158 @@ final class LimitsViewController: NSViewController {
         NSApplication.shared.terminate(nil)
     }
 
-    private func makeActionButton(_ title: String, action: Selector, prominent: Bool = true) -> NSButton {
-        let button = NSButton(title: title, target: self, action: action)
+    private func configureButton(_ button: NSButton, title: String, action: Selector) {
+        button.title = title
+        button.target = self
+        button.action = action
         button.bezelStyle = .rounded
-        button.controlSize = .regular
-        button.font = .systemFont(ofSize: 12, weight: .medium)
-        if prominent {
-            button.bezelColor = .controlAccentColor
-            button.contentTintColor = .white
-        }
         button.setContentHuggingPriority(.required, for: .horizontal)
         button.setContentCompressionResistancePriority(.required, for: .horizontal)
-        button.translatesAutoresizingMaskIntoConstraints = false
-        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 28).isActive = true
-        return button
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 26).isActive = true
     }
 
-    private func flexibleSpacer() -> NSView {
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        spacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        return spacer
+    private func configureScroll(_ scroll: NSScrollView) {
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
     }
 
-    private func makeLabel(
-        _ text: String,
-        size: CGFloat = 12,
-        weight: NSFont.Weight = .regular,
-        color: NSColor = .labelColor
-    ) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
-        label.font = NSFont.systemFont(ofSize: size, weight: weight)
-        label.textColor = color
-        label.lineBreakMode = .byTruncatingTail
-        return label
+    private func makeLabel(_ text: String) -> NSTextField {
+        panelLabel(text)
     }
 
-    private func makeWrappedLabel(_ text: String, color: NSColor) -> NSTextField {
-        let label = makeLabel(text, size: 11, color: color)
-        label.lineBreakMode = .byWordWrapping
+    private func balanceText(_ credits: UsageCredits?) -> String {
+        if credits?.unlimited == true { return "Unlimited" }
+        if let balance = credits?.balance { return "\(balance) credits" }
+        if credits?.hasCredits == true { return "Available, balance unavailable" }
+        if credits?.hasCredits == false { return "No credits available" }
+        return "Balance unavailable"
+    }
+}
+
+private final class UsageMeter: NSStackView {
+    private let name = panelLabel(weight: .semibold)
+    private let value = panelValue()
+    private let progress = NSProgressIndicator()
+    private let details = panelLabel(size: 12, color: .secondaryLabelColor, wraps: true)
+    private let timing = panelLabel(size: 12, color: .secondaryLabelColor, wraps: true)
+    private var resetDate: Date?
+    private lazy var heading = panelRow([name, panelSpacer(), value])
+
+    init() {
+        super.init(frame: .zero)
+        configureColumn(self, spacing: 3)
+        progress.style = .bar
+        progress.isIndeterminate = false
+        progress.minValue = 0
+        progress.maxValue = 100
+        progress.controlSize = .small
+        setRows([heading, progress, timing], in: self)
+    }
+
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func setUsage(_ window: LimitWindow) {
+        let title: String
+        if window.kind == .other, let duration = window.durationMinutes, duration > 0 {
+            title = "\(duration)-minute limit"
+        } else {
+            title = window.kind == .other ? "Usage limit" : window.kind.rawValue
+        }
+        set(title: title, percent: window.remainingPercent, resetsAt: window.resetsAt)
+    }
+
+    func set(title: String, percent: Int, resetsAt: Date?, details description: String? = nil) {
+        name.stringValue = title
+        value.stringValue = "\(percent)% left"
+        value.textColor = percent < 15 ? .systemRed : .labelColor
+        progress.doubleValue = Double(percent)
+        progress.setAccessibilityLabel("\(title) remaining")
+        resetDate = resetsAt
+        details.stringValue = description ?? ""
+        setRows([heading, progress] + (description == nil ? [] : [details]) + [timing], in: self)
+    }
+
+    func updateTime(_ now: Date) {
+        if let resetDate, resetDate <= now {
+            timing.stringValue = "Reset due · Waiting for update"
+        } else if let resetDate {
+            let countdown = resetDate.timeIntervalSince(now).compactCountdown
+            timing.stringValue = "Resets in \(countdown) · \(panelDate(resetDate, now: now))"
+        } else {
+            timing.stringValue = "Reset time unavailable"
+        }
+    }
+}
+
+private func panelLabel(
+    _ text: String = "", size: CGFloat = 13, weight: NSFont.Weight = .regular,
+    color: NSColor = .labelColor, wraps: Bool = false
+) -> NSTextField {
+    let label = NSTextField(labelWithString: text)
+    label.font = .systemFont(ofSize: size, weight: weight)
+    label.textColor = color
+    label.lineBreakMode = wraps ? .byWordWrapping : .byTruncatingTail
+    if wraps {
         label.maximumNumberOfLines = 0
-        label.preferredMaxLayoutWidth = 380
-        return label
+        label.preferredMaxLayoutWidth = 350
     }
+    return label
+}
 
-    private func formatResetDate(_ date: Date, weekly: Bool) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale.current
-        formatter.timeStyle = .short
-        formatter.dateStyle = weekly ? .medium : .none
-        return formatter.string(from: date)
-    }
+private func panelValue() -> NSTextField {
+    let label = panelLabel(weight: .medium)
+    label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+    return label
+}
 
-    private func formatFullDate(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale.current
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return formatter.string(from: date)
-    }
+private func panelRow(_ views: [NSView], spacing: CGFloat = 8) -> NSStackView {
+    let row = NSStackView(views: views)
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = spacing
+    return row
+}
 
-    private func formatTime(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale.current
-        formatter.dateStyle = .none
-        formatter.timeStyle = .short
-        return formatter.string(from: date)
+private func panelSpacer() -> NSView {
+    let spacer = NSView()
+    spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    spacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    return spacer
+}
+
+private func configureColumn(_ stack: NSStackView, spacing: CGFloat) {
+    stack.orientation = .vertical
+    stack.alignment = .leading
+    stack.spacing = spacing
+}
+
+private func setRows(_ rows: [NSView], in stack: NSStackView) {
+    for old in stack.arrangedSubviews where !rows.contains(where: { $0 === old }) {
+        stack.removeArrangedSubview(old)
+        old.removeFromSuperview()
     }
+    for (index, row) in rows.enumerated() {
+        if stack.arrangedSubviews.indices.contains(index), stack.arrangedSubviews[index] === row { continue }
+        if stack.arrangedSubviews.contains(where: { $0 === row }) {
+            stack.removeArrangedSubview(row)
+            row.removeFromSuperview()
+        }
+        stack.insertArrangedSubview(row, at: index)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+    }
+}
+
+private func panelDate(_ date: Date, now: Date) -> String {
+    if Calendar.current.isDate(date, inSameDayAs: now) {
+        return "today at \(date.formatted(date: .omitted, time: .shortened))"
+    }
+    return date.panelTimestamp
+}
+
+private extension Date {
+    var panelTimestamp: String { formatted(date: .abbreviated, time: .shortened) }
 }

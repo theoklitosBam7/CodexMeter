@@ -36,8 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         controller = LimitsViewController(state: state)
-        controller.onRequestClose = { [weak self] in self?.popover.performClose(nil) }
         controller.onSnapshotChanged = { [weak self] _ in self?.updateStatusItem() }
+        controller.onPreferredPanelSizeChanged = { [weak self] size in self?.resizePopover(to: size) }
         controller.onSettingsChanged = { [weak self] in
             guard let self else { return }
             if self.state.fiveHourAlert > 0 || self.state.weeklyAlert > 0 {
@@ -57,10 +57,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         popover.behavior = .transient
-        popover.animates = true
         popover.delegate = self
         popover.contentViewController = controller
-        popover.contentSize = NSSize(width: 420, height: 600)
+    }
+
+    private func resizePopover(to size: NSSize) {
+        let visibleHeight = statusItem.button?.window?.screen?.visibleFrame.height ?? 620
+        let height = min(size.height, max(1, visibleHeight - 36))
+        let fitted = NSSize(width: size.width, height: height)
+        if popover.contentSize != fitted { popover.contentSize = fitted }
     }
 
     private func scheduleRefresh() {
@@ -74,14 +79,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func updateStatusItem() {
         guard let button = statusItem.button else { return }
-        let window = state.menuWindow == "Weekly" ? state.snapshot?.weekly : state.snapshot?.fiveHour
-        button.title = window.map { " \($0.remainingPercent)%" } ?? ""
+        let weekly = state.menuWindow == "Weekly"
+        let window = weekly ? state.snapshot?.weekly : state.snapshot?.fiveHour
+        let shortWindow = weekly ? "Week" : "5h"
+        let stale = state.isSnapshotStale
+        button.title = window.map { " \(shortWindow) \($0.remainingPercent)%" } ?? ""
+        button.image = templateImage(named: stale ? "exclamationmark.circle" : "chart.pie.fill")
         button.imagePosition = window == nil ? .imageOnly : .imageLeading
-        if state.snapshot != nil {
-            button.toolTip = "Codex Meter: \(state.menuWindow) \(window.map { "\($0.remainingPercent)% left" } ?? "unavailable")\(state.isSnapshotStale ? " (stale)" : "")"
-        } else {
-            button.toolTip = "Codex Meter: usage unavailable"
-        }
+        let usage = window.map { "\($0.remainingPercent)% left" } ?? "unavailable"
+        let description = "Codex Meter, \(state.menuWindow) usage \(usage)\(stale ? ", stale" : "")"
+        button.toolTip = description
+        button.setAccessibilityLabel(description)
     }
 
     private func checkAlerts(_ snapshot: UsageSnapshot) {
@@ -106,6 +114,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             popover.performClose(sender)
         } else {
             controller.prepareForDisplay()
+            resizePopover(to: controller.preferredContentSize)
+            popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             NSApp.activate(ignoringOtherApps: true)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()

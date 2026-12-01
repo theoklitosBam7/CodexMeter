@@ -33,7 +33,7 @@ struct UsageAlertTracker {
     }
 }
 
-struct ResetCredit: Identifiable, Sendable {
+struct ResetCredit: Equatable, Identifiable, Sendable {
     let id: String
     let resetType: String
     let status: String

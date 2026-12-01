@@ -27,15 +27,15 @@ The separate **AI credits** section shows the reported balance or credit availab
 
 The app reads only the data returned by your signed-in Codex CLI. It does not fetch workspace billing data or calculate a shared workspace balance. Missing balances and spending limits remain unknown. AI credits can appear without 5-hour or weekly limits. For workspace plans, the app hides the banked-resets section unless resets are available. Update Codex CLI if your version does not return credit or spending-limit data.
 
-The menu bar shows the remaining percentage for the 5-hour window. In **Settings**, you can switch it to the weekly window. If the selected window is unavailable, only the icon appears.
+The menu bar labels the remaining percentage by window. The default is **5h**. To show **Week**, open **More** and select **Settings**. If the selected window is unavailable, only the icon appears. A warning icon marks stale data.
 
-Codex Meter refreshes at launch and at the interval set in **Settings**. The default is one minute; the stepper accepts intervals from 1 to 60 minutes. It also refreshes when you open the panel if the last successful update is more than one minute old. Select **Refresh** to fetch the latest data immediately. The panel shows the time of the last successful update and marks data as stale after twice the configured interval or after a refresh error. The menu-bar tooltip also marks stale data. Countdown labels update while the panel is open.
+Codex Meter refreshes at launch and at the interval set in **Settings**. The default is one minute; the stepper accepts intervals from 1 to 60 minutes. It also refreshes when you open the panel if the last successful update is more than one minute old. Select **Refresh** or press Command-R in the panel to start a refresh. The header shows refresh status and the time of the last successful update. Data becomes stale after twice the configured interval or after a refresh error. Countdown labels update while the panel is open.
 
 In **Settings**, you can enable separate alerts for the 5-hour and weekly windows at 80%, 90%, or 95% used. Alerts are off by default and require macOS notification permission. The app checks usage at each refresh, so it must be running to send alerts. It sends an alert once per window, reset period, and threshold during an app session, and can alert again after a restart. If Codex does not provide a reset time, an alert can fire again after usage falls below its threshold and rises back above it.
 
-If the CLI reports available banked resets without any details, Codex Meter retries the read once. If details are still unavailable, the panel shows the reported count.
+The panel shows the banked-reset count and the next known expiry. If the CLI reports available banked resets without details, Codex Meter retries the read once. If details are still unavailable, the panel shows the reported count.
 
-To consume a banked reset, select **Use** beside an available credit and confirm. This changes your Codex reset schedule. Codex Meter refreshes the displayed data after the reset request succeeds.
+To spend a banked reset, select **Review Resets**, choose a reset, and select **Use Reset**. The confirmation shows which reset you selected. Using it spends one banked reset and changes your reset schedule. Codex Meter refreshes the usage data and keeps the reset result visible.
 
 ## Codex CLI path
 
