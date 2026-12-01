@@ -5,8 +5,16 @@ struct CodexAppServerClient: Sendable {
 
     func fetchUsage() throws -> UsageSnapshot {
         try withSession { session in
-            let response = try session.request(id: 2, method: "account/rateLimits/read", params: nil)
-            return try Self.parseUsage(response)
+            func readUsage(id: Int) throws -> UsageSnapshot {
+                let response = try session.request(id: id, method: "account/rateLimits/read", params: nil)
+                return try Self.parseUsage(response)
+            }
+
+            let snapshot = try readUsage(id: 2)
+            guard snapshot.availableResetCount > 0, snapshot.resetCredits == nil else { return snapshot }
+
+            // App Server can return the count even if the separate detail lookup fails.
+            return (try? readUsage(id: 3)) ?? snapshot
         }
     }
 

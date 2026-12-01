@@ -326,10 +326,7 @@ final class LimitsViewController: NSViewController {
                 }
             }
         } else if snapshot.availableResetCount > 0 {
-            addMainView(makeWrappedLabel(
-                "Your Codex version reports the reset count, but not per-reset IDs or expiration details. Update Codex CLI to enable selection and expiry display.",
-                color: .secondaryLabelColor
-            ))
+            addMainView(makeLabel("Reset details are unavailable.", size: 11, color: .secondaryLabelColor))
         }
     }
 

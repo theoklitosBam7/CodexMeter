@@ -33,6 +33,8 @@ Codex Meter refreshes at launch and at the interval set in **Settings**. The def
 
 In **Settings**, you can enable separate alerts for the 5-hour and weekly windows at 80%, 90%, or 95% used. Alerts are off by default and require macOS notification permission. The app checks usage at each refresh, so it must be running to send alerts. It sends an alert once per window, reset period, and threshold during an app session, and can alert again after a restart. If Codex does not provide a reset time, an alert can fire again after usage falls below its threshold and rises back above it.
 
+If the CLI reports available banked resets without any details, Codex Meter retries the read once. If details are still unavailable, the panel shows the reported count.
+
 To consume a banked reset, select **Use** beside an available credit and confirm. This changes your Codex reset schedule. Codex Meter refreshes the displayed data after the reset request succeeds.
 
 ## Codex CLI path
