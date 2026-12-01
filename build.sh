@@ -7,6 +7,7 @@ BUILD="$ROOT/build"
 APP="$BUILD/Codex Meter.app"
 CONTENTS="$APP/Contents"
 MACOS="$CONTENTS/MacOS"
+RESOURCES="$CONTENTS/Resources"
 
 ARCH="$(uname -m)"
 case "$ARCH" in
@@ -26,8 +27,9 @@ printf 'macOS SDK:      %s\n' "$SDK"
 printf 'Target:         %s\n' "$TARGET"
 
 rm -rf "$APP"
-mkdir -p "$MACOS"
+mkdir -p "$MACOS" "$RESOURCES"
 cp "$ROOT/Info.plist" "$CONTENTS/Info.plist"
+cp "$ROOT/Resources/AppIcon.icns" "$RESOURCES/AppIcon.icns"
 
 SOURCES=("$ROOT"/Sources/CodexMeter/*.swift)
 if (( ${#SOURCES} == 0 )); then

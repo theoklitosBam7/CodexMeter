@@ -25,11 +25,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var refreshTimer: Timer?
     private var freshnessTimer: Timer?
     private var alertTracker = UsageAlertTracker()
+    private let meterIcon = makeMeterIcon()
+    private lazy var staleIcon = templateImage(named: "exclamationmark.circle")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
-            button.image = templateImage(named: "chart.pie.fill")
+            button.image = meterIcon
             button.imagePosition = .imageOnly
             button.target = self
             button.action = #selector(togglePopover(_:))
@@ -97,7 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let shortWindow = weekly ? "Week" : "5h"
         let stale = state.isSnapshotStale
         button.title = window.map { " \(shortWindow) \($0.remainingPercent)%" } ?? ""
-        button.image = templateImage(named: stale ? "exclamationmark.circle" : "chart.pie.fill")
+        button.image = stale ? staleIcon : meterIcon
         button.imagePosition = window == nil ? .imageOnly : .imageLeading
         let usage = window.map { "\($0.remainingPercent)% left" } ?? "unavailable"
         let description = "Codex Meter, \(state.menuWindow) usage \(usage)\(stale ? ", stale" : "")"
@@ -194,4 +196,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         image?.isTemplate = true
         return image
     }
+}
+
+private func makeMeterIcon() -> NSImage {
+    let size = NSSize(width: 18, height: 18)
+    let image = NSImage(size: size, flipped: false) { _ in
+        let center = NSPoint(x: 9, y: 8)
+
+        NSColor.black.setStroke()
+        let arc = NSBezierPath()
+        arc.lineWidth = 1.75
+        arc.lineCapStyle = .round
+        arc.appendArc(withCenter: center, radius: 6.25, startAngle: 225, endAngle: -45, clockwise: true)
+        arc.stroke()
+
+        let needle = NSBezierPath()
+        needle.lineWidth = 1.75
+        needle.lineCapStyle = .round
+        needle.move(to: center)
+        needle.line(to: NSPoint(x: 12, y: 11))
+        needle.stroke()
+
+        NSColor.black.setFill()
+        NSBezierPath(ovalIn: NSRect(x: center.x - 1.25, y: center.y - 1.25, width: 2.5, height: 2.5)).fill()
+        return true
+    }
+    image.isTemplate = true
+    image.accessibilityDescription = "Codex limits"
+    return image
 }
