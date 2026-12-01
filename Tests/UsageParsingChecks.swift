@@ -7,6 +7,7 @@ struct UsageParsingChecks {
         try checkCreditStates()
         try checkBlockedUsage()
         try checkPersonalPlanCompatibility()
+        try checkResetSummary()
         try checkMissingAndInvalidData()
         try checkUsedCreditFormatting()
         checkAlertDeduplication()
@@ -198,6 +199,37 @@ struct UsageParsingChecks {
             precondition(message == "Not signed in")
         }
         print("PASS: missing data stays unknown, malformed limits are omitted, percentages are clamped, and errors propagate")
+    }
+
+    private static func checkResetSummary() throws {
+        let empty = try parse(["rateLimitResetCredits": ["availableCount": 0, "credits": []]])
+        precondition(empty.availableResetCount == 0 && empty.resetCredits?.isEmpty == true)
+
+        let countOnly = try parse([
+            "accountId": "test-account",
+            "rateLimitResetCredits": ["availableCount": 3, "credits": NSNull()]
+        ])
+        precondition(countOnly.accountID == "test-account")
+        precondition(countOnly.availableResetCount == 3 && countOnly.resetCredits == nil)
+
+        for invalidCount: Any in [NSNull(), true, -1, 1.5, "3"] {
+            let invalid = try parse(["rateLimitResetCredits": ["availableCount": invalidCount]])
+            precondition(invalid.availableResetCount == nil)
+        }
+        let missing = try parse([:])
+        precondition(missing.availableResetCount == nil)
+
+        let capped = try parse(["rateLimitResetCredits": [
+            "availableCount": 3,
+            "credits": [NSNull(), [
+                "id": "shown", "resetType": "codexRateLimits", "status": "available",
+                "grantedAt": 1_700_000_000
+            ]] as [Any]
+        ]])
+        precondition(capped.availableResetCount == 3)
+        precondition(capped.resetCredits?.map(\.id) == ["shown"])
+        precondition(capped.resetCredits?.first?.expiresAt == nil)
+        print("PASS: reported reset counts, missing details, and partial rows")
     }
 
     private static func checkUsedCreditFormatting() throws {

@@ -43,6 +43,10 @@ struct ResetCredit: Identifiable, Sendable {
     let detail: String?
 
     var isAvailable: Bool { status == "available" }
+
+    func isAvailable(at date: Date) -> Bool {
+        isAvailable && (expiresAt.map { $0 > date } ?? true)
+    }
 }
 
 struct UsageCredits: Sendable {
@@ -70,10 +74,11 @@ struct SpendControlLimit: Sendable {
 }
 
 struct UsageSnapshot: Sendable {
+    let accountID: String?
     let ordinaryUsageAllowed: Bool?
     let planType: String?
     let windows: [LimitWindow]
-    let availableResetCount: Int
+    let availableResetCount: Int?
     let resetCredits: [ResetCredit]?
     let credits: UsageCredits?
     let individualLimit: SpendControlLimit?

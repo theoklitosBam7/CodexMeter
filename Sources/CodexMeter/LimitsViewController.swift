@@ -104,7 +104,7 @@ final class LimitsViewController: NSViewController {
                 addSeparator()
                 addAICredits(snapshot)
             }
-            if !snapshot.isWorkspacePlan || snapshot.availableResetCount > 0 ||
+            if !snapshot.isWorkspacePlan || (state.pendingResetCount ?? snapshot.availableResetCount ?? 0) > 0 ||
                 snapshot.resetCredits?.contains(where: \.isAvailable) == true {
                 addSeparator()
                 addResets(snapshot)
@@ -127,11 +127,11 @@ final class LimitsViewController: NSViewController {
             ))
         }
 
-        if let error = state.errorMessage {
-            addMainView(makeWrappedLabel(error, color: .systemRed))
+        if let error = state.refreshError {
+            addMainView(makeWrappedLabel(error.localizedDescription, color: .systemRed))
         }
-        if let message = state.resetMessage {
-            addMainView(makeWrappedLabel(message, color: .secondaryLabelColor))
+        if let feedback = state.resetFeedback {
+            addMainView(makeWrappedLabel(feedback.message, color: feedback == .applied ? .secondaryLabelColor : .systemRed))
         }
 
         addSeparator()
@@ -312,11 +312,17 @@ final class LimitsViewController: NSViewController {
         heading.orientation = .horizontal
         heading.addArrangedSubview(makeLabel("Banked resets", weight: .medium))
         heading.addArrangedSubview(flexibleSpacer())
-        heading.addArrangedSubview(makeLabel("\(snapshot.availableResetCount) available", color: .secondaryLabelColor))
+        let count = state.pendingResetCount ?? snapshot.availableResetCount
+        let countText = count.map { "\($0) available" } ?? "Count unavailable"
+        heading.addArrangedSubview(makeLabel(countText, color: .secondaryLabelColor))
         addMainView(heading)
 
+        if state.pendingResetCount != nil {
+            addMainView(makeLabel("Checking reset details…", size: 11, color: .secondaryLabelColor))
+            return
+        }
         if let credits = snapshot.resetCredits {
-            let available = credits.filter(\.isAvailable)
+            let available = credits.filter { $0.isAvailable(at: state.now()) }
             if available.isEmpty {
                 addMainView(makeLabel("No banked resets available.", size: 11, color: .secondaryLabelColor))
             } else {
@@ -325,7 +331,7 @@ final class LimitsViewController: NSViewController {
                     addMainView(makeResetView(credit, index: renderedCredits.count - 1))
                 }
             }
-        } else if snapshot.availableResetCount > 0 {
+        } else if (count ?? 0) > 0 {
             addMainView(makeLabel("Reset details are unavailable.", size: 11, color: .secondaryLabelColor))
         }
     }
@@ -357,7 +363,7 @@ final class LimitsViewController: NSViewController {
         use.toolTip = "Use this credit after confirmation"
         use.setAccessibilityLabel("Use \(credit.title ?? "full reset")")
         use.tag = index
-        use.isEnabled = !state.isLoading
+        use.isEnabled = state.canUseReset(creditID: credit.id)
         row.addArrangedSubview(use)
         return row
     }
@@ -410,7 +416,7 @@ final class LimitsViewController: NSViewController {
         alert.addButton(withTitle: "Use Reset")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        state.useReset(credit)
+        state.useReset(creditID: credit.id)
     }
 
     @objc private func intervalChanged(_ sender: NSStepper) {

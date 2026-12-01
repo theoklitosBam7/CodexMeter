@@ -1,93 +1,146 @@
 import Foundation
 
 final class AppState {
+    enum ResetFeedback: Equatable {
+        case applied
+        case failed(String)
+        case unknown
+
+        var message: String {
+            switch self {
+            case .applied: return "Reset applied."
+            case .failed(let reason): return reason
+            case .unknown: return "Could not confirm the reset. Check your usage before trying again."
+            }
+        }
+    }
+
+    private let defaults: UserDefaults
+    let now: () -> Date
+    private var configurationRevision = 0
+
     var snapshot: UsageSnapshot?
-    var isLoading = false
-    var errorMessage: String?
-    var refreshFailed = false
-    var resetMessage: String?
+    var isRefreshing = false
+    private(set) var isSubmittingReset = false
+    private(set) var pendingResetCount: Int?
+    var refreshError: Error?
+    var resetFeedback: ResetFeedback?
 
     var onChange: (() -> Void)?
     var onUsageFetched: ((UsageSnapshot) -> Void)?
 
+    init(defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
+        self.defaults = defaults
+        self.now = now
+    }
+
+    var isLoading: Bool { isRefreshing || isSubmittingReset }
+
     var fiveHourAlert: Int {
-        get { UserDefaults.standard.integer(forKey: "fiveHourAlert") }
-        set { UserDefaults.standard.set(newValue, forKey: "fiveHourAlert") }
+        get { defaults.integer(forKey: "fiveHourAlert") }
+        set { defaults.set(newValue, forKey: "fiveHourAlert") }
     }
 
     var weeklyAlert: Int {
-        get { UserDefaults.standard.integer(forKey: "weeklyAlert") }
-        set { UserDefaults.standard.set(newValue, forKey: "weeklyAlert") }
+        get { defaults.integer(forKey: "weeklyAlert") }
+        set { defaults.set(newValue, forKey: "weeklyAlert") }
     }
 
     var refreshIntervalMinutes: Int {
         get {
-            let value = UserDefaults.standard.integer(forKey: "refreshIntervalMinutes")
+            let value = defaults.integer(forKey: "refreshIntervalMinutes")
             return value > 0 ? min(value, 60) : 1
         }
-        set { UserDefaults.standard.set(max(1, min(newValue, 60)), forKey: "refreshIntervalMinutes") }
+        set { defaults.set(max(1, min(newValue, 60)), forKey: "refreshIntervalMinutes") }
     }
 
     var isSnapshotStale: Bool {
         guard let snapshot else { return false }
-        return refreshFailed || Date().timeIntervalSince(snapshot.fetchedAt) > Double(refreshIntervalMinutes * 120)
+        return refreshError != nil || now().timeIntervalSince(snapshot.fetchedAt) > Double(refreshIntervalMinutes * 120)
     }
 
     var menuWindow: String {
-        get { UserDefaults.standard.string(forKey: "menuWindow") ?? "5-hour" }
-        set { UserDefaults.standard.set(newValue, forKey: "menuWindow") }
+        get { defaults.string(forKey: "menuWindow") ?? "5-hour" }
+        set { defaults.set(newValue, forKey: "menuWindow") }
     }
 
     var codexPath: String {
-        get { UserDefaults.standard.string(forKey: "codexPath") ?? "" }
-        set { UserDefaults.standard.set(newValue, forKey: "codexPath") }
+        get { defaults.string(forKey: "codexPath") ?? "" }
+        set {
+            guard newValue != codexPath else { return }
+            defaults.set(newValue, forKey: "codexPath")
+            configurationRevision += 1
+            snapshot = nil
+            pendingResetCount = nil
+            refreshError = nil
+            resetFeedback = nil
+            onChange?()
+        }
     }
 
     func refresh() {
         guard !isLoading else { return }
-        errorMessage = nil
-        resetMessage = nil
-        isLoading = true
+        isRefreshing = true
         onChange?()
 
         let customPath = codexPath
+        let revision = configurationRevision
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let result: Result<UsageSnapshot, Error>
             do {
                 guard let path = CodexLocator.locate(customPath: customPath) else {
                     throw CodexMeterError.codexNotFound
                 }
-                result = .success(try CodexAppServerClient(codexPath: path).fetchUsage())
+                result = .success(try CodexAppServerClient(codexPath: path).fetchUsage { count in
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.configurationRevision == revision else { return }
+                        self.pendingResetCount = count
+                        self.onChange?()
+                    }
+                })
             } catch {
                 result = .failure(error)
             }
 
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.isRefreshing = false
+                self.pendingResetCount = nil
+                guard self.configurationRevision == revision else {
+                    self.refresh()
+                    return
+                }
                 switch result {
                 case .success(let value):
+                    if let previous = self.snapshot, previous.accountID != value.accountID {
+                        self.resetFeedback = nil
+                    }
                     self.snapshot = value
-                    self.refreshFailed = false
-                    self.errorMessage = nil
+                    self.refreshError = nil
                     self.onUsageFetched?(value)
                 case .failure(let error):
-                    self.refreshFailed = true
-                    self.errorMessage = error.localizedDescription
+                    self.refreshError = error
                 }
-                self.isLoading = false
                 self.onChange?()
             }
         }
     }
 
-    func useReset(_ credit: ResetCredit) {
-        guard !isLoading else { return }
-        errorMessage = nil
-        resetMessage = nil
-        isLoading = true
+    func canUseReset(creditID: String) -> Bool {
+        guard !isLoading, !isSnapshotStale, let credits = snapshot?.resetCredits else { return false }
+        let date = now()
+        return credits.contains { $0.id == creditID && $0.isAvailable(at: date) }
+    }
+
+    @discardableResult
+    func useReset(creditID: String) -> Bool {
+        guard canUseReset(creditID: creditID) else { return false }
+        resetFeedback = nil
+        isSubmittingReset = true
         onChange?()
 
         let customPath = codexPath
+        let revision = configurationRevision
         let idempotencyKey = UUID().uuidString
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -97,7 +150,7 @@ final class AppState {
                     throw CodexMeterError.codexNotFound
                 }
                 try CodexAppServerClient(codexPath: path).consumeReset(
-                    creditID: credit.id,
+                    creditID: creditID,
                     idempotencyKey: idempotencyKey
                 )
                 result = .success(())
@@ -107,17 +160,23 @@ final class AppState {
 
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.isLoading = false
-                switch result {
-                case .success:
-                    self.resetMessage = "Reset applied."
-                    self.onChange?()
-                    self.refresh()
-                case .failure(let error):
-                    self.errorMessage = error.localizedDescription
-                    self.onChange?()
+                self.isSubmittingReset = false
+                if self.configurationRevision == revision {
+                    switch result {
+                    case .success:
+                        self.resetFeedback = .applied
+                    case .failure(let error):
+                        switch error as? CodexMeterError {
+                        case .codexNotFound, .resetOutcome("nothingToReset"), .resetOutcome("noCredit"):
+                            self.resetFeedback = .failed(error.localizedDescription)
+                        default:
+                            self.resetFeedback = .unknown
+                        }
+                    }
                 }
+                self.refresh()
             }
         }
+        return true
     }
 }

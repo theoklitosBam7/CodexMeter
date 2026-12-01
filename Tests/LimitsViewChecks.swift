@@ -16,6 +16,7 @@ struct LimitsViewChecks {
         let now = Date()
         let state = AppState()
         state.snapshot = UsageSnapshot(
+            accountID: nil,
             ordinaryUsageAllowed: true,
             planType: "plus",
             windows: [
@@ -76,7 +77,7 @@ struct LimitsViewChecks {
             }
         }
 
-        state.isLoading = true
+        state.isRefreshing = true
         state.onChange?()
         let loadingButtons = descendants(controller.view).compactMap { $0 as? NSButton }
         precondition(loadingButtons.filter { ["Refresh", "Use reset"].contains($0.title) }.allSatisfy { !$0.isEnabled })
@@ -85,26 +86,23 @@ struct LimitsViewChecks {
 
         checkWorkspaceViews(state: state, controller: controller, window: window)
 
-        state.errorMessage = "Reset failed"
+        state.resetFeedback = .failed("Reset failed")
         state.onChange?()
         precondition(!labelTexts(controller.view).contains { $0.hasPrefix("Stale · Updated ") })
-        state.refreshFailed = true
-        state.errorMessage = "Refresh failed"
+        state.refreshError = CodexMeterError.rpc("Refresh failed")
         state.onChange?()
         precondition(labelTexts(controller.view).contains { $0.hasPrefix("Stale · Updated ") })
         precondition(labelTexts(controller.view).contains("Refresh failed"))
-        state.errorMessage = "Reset failed"
-        state.onChange?()
+        precondition(labelTexts(controller.view).contains("Reset failed"))
         precondition(labelTexts(controller.view).contains { $0.hasPrefix("Stale · Updated ") })
-        state.refreshFailed = false
-        state.errorMessage = nil
+        state.refreshError = nil
         state.onChange?()
         precondition(!labelTexts(controller.view).contains { $0.hasPrefix("Stale · Updated ") })
         print("PASS: freshness tracks refresh failures independently of reset errors")
 
         state.snapshot = nil
-        state.isLoading = false
-        state.errorMessage = "Codex CLI was not found. Set its path in Settings."
+        state.isRefreshing = false
+        state.refreshError = CodexMeterError.codexNotFound
         state.onChange?()
         let errorButtons = descendants(controller.view).compactMap { $0 as? NSButton }
         precondition(errorButtons.contains { $0.title == "Settings" && $0.isEnabled })
@@ -131,6 +129,12 @@ struct LimitsViewChecks {
         precondition(labelTexts(controller.view).contains("3 available"))
         precondition(!descendants(controller.view).contains { ($0 as? NSButton)?.title == "Use reset" })
 
+        var observedDetailRetry = false
+        let render = state.onChange
+        state.onChange = { [weak state] in
+            observedDetailRetry = observedDetailRetry || state?.pendingResetCount == 3
+            render?()
+        }
         state.refresh()
         let deadline = Date().addingTimeInterval(5)
         while state.isLoading && Date() < deadline {
@@ -141,7 +145,8 @@ struct LimitsViewChecks {
             .filter { $0.title == "Use reset" && $0.isEnabled }
         let labels = labelTexts(controller.view)
         precondition(labels.contains("3 available"))
-        precondition(!state.refreshFailed && state.errorMessage == nil)
+        precondition(observedDetailRetry && state.pendingResetCount == nil)
+        precondition(state.refreshError == nil)
         if retryFails {
             precondition(resetButtons.isEmpty)
             precondition(labels.contains("Reset details are unavailable."))
@@ -152,6 +157,17 @@ struct LimitsViewChecks {
         precondition(labels.filter { $0.hasPrefix("Expires in ") }.count == 3)
         precondition(!labels.contains("Reset details are unavailable."))
         print("PASS: automatic refresh recovers reset rows, expiration dates, and buttons")
+
+        precondition(state.useReset(creditID: "sample-1"))
+        precondition(!state.useReset(creditID: "sample-1"))
+        let resetDeadline = Date().addingTimeInterval(5)
+        while state.isLoading && Date() < resetDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        precondition(!state.isLoading && state.refreshError == nil)
+        precondition(state.resetFeedback == .applied)
+        precondition(labelTexts(controller.view).contains("Reset applied."))
+        print("PASS: reset feedback survives the follow-up refresh")
     }
 
     private static func runAppServerFixture() {
@@ -184,6 +200,11 @@ struct LimitsViewChecks {
                     "rateLimits": ["planType": "plus"],
                     "rateLimitResetCredits": resetSummary
                 ]
+            case "account/rateLimitResetCredit/consume":
+                let params = request["params"] as? [String: String]
+                precondition(params?["creditId"] == "sample-1")
+                precondition(params?["idempotencyKey"].flatMap(UUID.init(uuidString:)) != nil)
+                envelope["result"] = ["outcome": "reset"]
             default:
                 preconditionFailure("Unexpected app-server request")
             }
@@ -194,7 +215,7 @@ struct LimitsViewChecks {
     }
 
     private static func checkWorkspaceViews(state: AppState, controller: LimitsViewController, window: NSWindow) {
-        state.isLoading = false
+        state.isRefreshing = false
         state.snapshot = try! CodexAppServerClient.parseUsage(["result": ["rateLimits": [
             "planType": "self_serve_business_usage_based",
             "credits": ["balance": "1234.50", "hasCredits": true, "unlimited": false],

@@ -1,9 +1,10 @@
+import CoreFoundation
 import Foundation
 
 struct CodexAppServerClient: Sendable {
     let codexPath: String
 
-    func fetchUsage() throws -> UsageSnapshot {
+    func fetchUsage(onResetDetailsRetry: (Int) -> Void = { _ in }) throws -> UsageSnapshot {
         try withSession { session in
             func readUsage(id: Int) throws -> UsageSnapshot {
                 let response = try session.request(id: id, method: "account/rateLimits/read", params: nil)
@@ -11,10 +12,16 @@ struct CodexAppServerClient: Sendable {
             }
 
             let snapshot = try readUsage(id: 2)
-            guard snapshot.availableResetCount > 0, snapshot.resetCredits == nil else { return snapshot }
+            guard let count = snapshot.availableResetCount, count > 0,
+                  snapshot.resetCredits == nil else { return snapshot }
 
             // App Server can return the count even if the separate detail lookup fails.
-            return (try? readUsage(id: 3)) ?? snapshot
+            onResetDetailsRetry(count)
+            guard let retry = try? readUsage(id: 3) else { return snapshot }
+            if retry.accountID == snapshot.accountID, retry.availableResetCount == nil, retry.resetCredits == nil {
+                return snapshot
+            }
+            return retry
         }
     }
 
@@ -124,12 +131,19 @@ struct CodexAppServerClient: Sendable {
             individualLimit = nil
         }
         let resetSummary = result["rateLimitResetCredits"] as? [String: Any]
-        let availableResetCount = intValue(resetSummary?["availableCount"]) ?? 0
+        let availableResetCount: Int?
+        if let number = resetSummary?["availableCount"] as? NSNumber,
+           CFGetTypeID(number) != CFBooleanGetTypeID(), let count = number as? Int, count >= 0 {
+            availableResetCount = count
+        } else {
+            availableResetCount = nil
+        }
         let resetCredits: [ResetCredit]?
 
-        if let rows = resetSummary?["credits"] as? [[String: Any]] {
+        if let rows = resetSummary?["credits"] as? [Any] {
             resetCredits = rows.compactMap { row in
-                guard let id = row["id"] as? String,
+                guard let row = row as? [String: Any],
+                      let id = row["id"] as? String, !id.isEmpty,
                       let resetType = row["resetType"] as? String,
                       let status = row["status"] as? String,
                       let grantedAt = unixDate(row["grantedAt"]) else { return nil }
@@ -148,6 +162,7 @@ struct CodexAppServerClient: Sendable {
         }
 
         return UsageSnapshot(
+            accountID: result["accountId"] as? String,
             ordinaryUsageAllowed: ordinaryAllowed,
             planType: planType,
             windows: windows,
